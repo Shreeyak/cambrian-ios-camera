@@ -168,7 +168,7 @@ private func makeSyntheticYUV(width: Int, height: Int) throws -> CMSampleBuffer 
 /// avoid camera contention. The tracker texture is produced only while a `.tracker`
 /// subscriber exists (frame-delivery: tracker-absent-when-unsubscribed), so each
 /// test holds a subscription.
-@Suite("ConfigurableTrackerSizeDeviceTests", .serialized)
+@Suite("ConfigurableTrackerSizeDeviceTests", .serialized, .usesCamera)
 struct ConfigurableTrackerSizeDeviceTests {
 
     /// Poll the live tracker texture (produced a frame or two after subscribing).

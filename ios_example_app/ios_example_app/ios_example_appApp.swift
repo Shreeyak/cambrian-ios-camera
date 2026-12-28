@@ -30,9 +30,18 @@ struct ios_example_appApp: App {
         CameraKitLog.enableFileLogging()  // writes to <Documents>/camerakit.log
     }
 
+    // Under XCTest this app only hosts the unit tests, which open the camera
+    // themselves. Its own camera view would compete with them for the device.
+    private let isHostingTests =
+        ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+
     var body: some Scene {
         WindowGroup {
-            CameraView()
+            if isHostingTests {
+                Color.black
+            } else {
+                CameraView()
+            }
         }
     }
 }

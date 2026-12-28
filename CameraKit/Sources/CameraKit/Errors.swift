@@ -221,6 +221,8 @@ extension RecordingError: LocalizedError {
             return "Recording couldn't finalize the file: \(reason)"
         case .cancelledByPause:
             return "Recording was cancelled because the app was backgrounded."
+        case .cancelledByReconfiguration:
+            return "Recording ended because the camera was reconfigured or closed."
         case .missingFileExtension(let name):
             return "The recording filename \"\(name)\" has no extension — use a name ending in .mp4."
         case .unsupportedVideoFormat(let ext):
@@ -284,6 +286,15 @@ public enum RecordingError: Error, Sendable {
     case finalizeTimeout
     case finalizeFailed(reason: String)
     case cancelledByPause
+    /// A crop change, a resolution change, a close or a recovery teardown ended the
+    /// recording.
+    ///
+    /// `startRecording` throws it when the change lands while the writer is starting; no
+    /// file is kept. `stopRecording` throws it when the change has already ended a
+    /// running recording; the finished file was delivered by `.idle(lastUri:)` on
+    /// `recordingStateStream()`. After a close, `stopRecording` throws
+    /// `EngineError.notOpen` instead.
+    case cancelledByReconfiguration
     /// The output filename carried no extension; the format cannot be inferred.
     ///
     /// Only `.mp4` is supported — pass a name ending in `.mp4`, or pass no name

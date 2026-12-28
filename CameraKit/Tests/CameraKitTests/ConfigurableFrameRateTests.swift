@@ -48,7 +48,7 @@ struct ConfigurableFrameRateTests {
 
 /// Real-open frame-rate behaviors (device only, serialized to avoid camera
 /// contention). Mirrors `CameraCropConfigDeviceTests`.
-@Suite("ConfigurableFrameRateDeviceTests", .serialized)
+@Suite("ConfigurableFrameRateDeviceTests", .serialized, .usesCamera)
 struct ConfigurableFrameRateDeviceTests {
 
     /// A default open (no `targetFps`, no `captureResolution`) locks 30 fps and lands

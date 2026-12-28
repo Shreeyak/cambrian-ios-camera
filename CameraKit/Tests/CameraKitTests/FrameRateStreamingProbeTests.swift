@@ -16,7 +16,7 @@ import Testing
 ///
 /// Device-only (serialized to avoid camera contention). Measurements are also
 /// logged (`PROBE` markers in `camerakit.log`) for debugging.
-@Suite("FrameRateStreamingProbeTests", .serialized)
+@Suite("FrameRateStreamingProbeTests", .serialized, .usesCamera)
 struct FrameRateStreamingProbeTests {
 
     private struct Combo {

@@ -11,9 +11,8 @@ import Testing
 /// (`Stage03Tests`) or a synchronous stub (`Stage01Tests`), so the real
 /// completion-handler path only runs here, on hardware.
 ///
-/// Device-only; serialized to avoid camera contention with the other device
-/// suites.
-@Suite("FocusSettleDeviceTests", .serialized)
+/// Device-only; `.usesCamera` keeps the other device suites off the camera.
+@Suite("FocusSettleDeviceTests", .serialized, .usesCamera)
 struct FocusSettleDeviceTests {
 
     /// A manual-focus `updateSettings` returns without throwing and resolves via

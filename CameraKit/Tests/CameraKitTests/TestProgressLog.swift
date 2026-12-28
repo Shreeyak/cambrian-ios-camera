@@ -10,7 +10,7 @@ import Testing
 /// no matching `[test] ✓` / `[test] ✗`. `FileHandle.write` is synchronous,
 /// so the `▶` line survives even a hard process crash. Applied to every
 /// `@Suite` in CameraKitTests via `.progressLogged`; tail it live with
-/// `scripts/device-log-live.sh grep '\[test\]'`.
+/// `ferry logs capture grep '\[test\]'`.
 struct TestProgressLog: TestTrait, SuiteTrait, TestScoping {
     var isRecursive: Bool { true }
 

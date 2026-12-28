@@ -36,7 +36,7 @@ struct ErrorDescriptionTests {
         let cases: [RecordingError] = [
             .writerStartFailed(status: 1), .appendFailed(status: 2), .finishTimeout,
             .diskFull, .notReadyForMoreMediaData, .finalizeTimeout,
-            .finalizeFailed(reason: "x"), .cancelledByPause,
+            .finalizeFailed(reason: "x"), .cancelledByPause, .cancelledByReconfiguration,
             .missingFileExtension("clip"), .unsupportedVideoFormat("mov"),
         ]
         for e in cases { assertDescribed(e, "RecordingError.\(e)") }

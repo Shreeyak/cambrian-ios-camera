@@ -44,7 +44,8 @@ Processing parameters persist across launches. Read the persisted value with
 `CameraEngine.getPersistedProcessingParameters()` and the live value with
 `CameraEngine.currentProcessingParametersSnapshot()`. Set a new value with
 `CameraEngine.setProcessingParams(_:)`, which takes effect on the next
-processed frame.
+processed frame. The live value stays in effect across crop and resolution
+changes.
 
 ## Reference integration
 

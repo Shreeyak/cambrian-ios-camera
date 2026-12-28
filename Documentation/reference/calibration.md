@@ -56,7 +56,7 @@ Iteration count. Always `1` for single-shot.
 struct RgbSample
 ```
 
-Per-channel trimmed-mean sample from sampleCenterPatch().
+Per-channel trimmed-mean sample from the calibration center-patch sampler.
 
 ### init(r:g:b:)
 

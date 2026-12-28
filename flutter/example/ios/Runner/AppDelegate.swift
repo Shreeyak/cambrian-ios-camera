@@ -9,7 +9,7 @@ import UIKit
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
     // Mirror CameraKit's os.Logger output to <Documents>/camerakit.log so the
-    // ipad-logs skill can pull it off-device (CLAUDE.md §8). Must precede plugin
+    // `ferry logs capture` can pull it off-device (CLAUDE.md §8). Must precede plugin
     // registration so the forwarder onListen diagnostics are captured.
     CameraKitLog.isEnabled = true
     CameraKitLog.enableFileLogging()

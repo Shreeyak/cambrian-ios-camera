@@ -16,7 +16,6 @@ that touches a device is **physical-iPad only** — no simulators on this machin
 | `sync-test-target.sh` | Wire new `CameraKit/Tests/CameraKitTests/*.swift` files into the app-hosted Xcode test target (dual-membership, ../CLAUDE.md §8). Idempotent; run after adding a test file. |
 | `dump-interface.sh` | Emit CameraKit's compiler-validated `.swiftinterface` — the authority on isolation (`@MainActor`/`nonisolated`), Sendable, and `@available`. |
 | `lsp-symbol.sh` | One-shot sourcekit-lsp client (`outline`/`hover`/`workspace`). Fallback for the `LSP` MCP tool; reliable on leaf files only. |
-| `device-log-live.sh` | Poll `camerakit.log` off an auto-detected iPad over WiFi (`start`/`stop`/`tail`/`grep`). Backend for the `ipad-logs` skill. |
 
 The consumer-docs generators behind `regen-docs.sh` are Python, not shell, and
 live in `scripts/docgen/` (`symbolgraph.py` filter + drift guard, the

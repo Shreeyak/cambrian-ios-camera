@@ -609,29 +609,15 @@ underlying issue and ask again — do not `--amend` around it.
     --domain-type systemCrashLogs --source "/" --destination /tmp/crash/
   ```
   Absence of the app bundle name in results confirms no process termination.
-- **Reading app logs from device — use `scripts/device-log-live.sh` (the `ipad-logs`
-  skill).** iOS 26.4 broke local WiFi device connectivity for every classic logging
-  path: `log collect --device-udid` fails with "Device not configured (6)" (iOS 17+
-  removed the lockdown pairing record it needs); `log stream` has no `--device` flag;
-  `--console` on `devicectl process launch` is USB-only, kills the app over WiFi, and
-  only captures stdout/stderr (not `Logger`); `pymobiledevice3` is broken on iOS 26
-  (hardcoded RSD port + RSD v24 incompatibility); libimobiledevice is dead since
-  iOS 17. The supported path is the file sink: `CameraKitLog.enableFileLogging()`
-  (called from `ios_example_appApp.init()`) writes to `<Documents>/camerakit.log`;
-  `scripts/device-log-live.sh` polls the device every 4s via `xcrun devicectl device
-  copy from` and mirrors to `${TMPDIR}/camerakit-live.log`. Whenever the user asks for
-  device logs (any phrasing — "get logs", "tail logs", "what does the device say",
-  "log X on device"), invoke the `ipad-logs` skill — never reach for `log collect`,
-  `pymobiledevice3`, `idevicesyslog`, or `start_device_log_cap`. Logger calls must
-  use `.notice` (or higher) and `privacy: .public` on interpolations to be visible.
-  The script's hardcoded devicectl UDID points to Shreeyak's iPad — when running on
-  the second iPad (iPad A16), update the script's `IPAD_UDID` constant to that
-  device's *devicectl* UDID first.
-  The log file is **append-only across launches** (`seekToEndOfFile()` on open);
-  every launch emits one `=== CameraKit session started <ISO date> ===` marker.
-  When debugging "what just happened", slice to the latest session first:
-  `LN=$(grep -n 'session started' camerakit.log | tail -1 | cut -d: -f1); tail -n "+$LN" camerakit.log`.
-  Full recipes in the `ipad-logs` skill ("Session boundaries" section).
+- **Reading app logs from device — use `ferry`.** `CameraKitLog.enableFileLogging()`
+  (called from `ios_example_appApp.init()`) writes to `<Documents>/camerakit.log`, and
+  `.ferry.toml` points `ferry` at that file. `ferry logs capture pull --session last`
+  snapshots the last app launch; `ferry logs capture start`, then `... grep <pattern>`
+  or `... await <pattern>`, follows a running app; `ferry run --for 30s` deploys and
+  captures that launch's logs. `ferry --help` covers device selection. Never use
+  `log collect`, `log stream`, `pymobiledevice3`, `idevicesyslog`, or
+  `start_device_log_cap`: none of them works over WiFi on iOS 26.4. `Logger` calls
+  must use `.notice` (or higher) and `privacy: .public` on interpolations to be visible.
 - **Metal drawable: acquire → clear → conditional work → always present.**
   Never return between `view.currentDrawable` and `commandBuffer.present(drawable)`.
   Bailing out after acquiring a drawable without presenting it leaves the CAMetalLayer

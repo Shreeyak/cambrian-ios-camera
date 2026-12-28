@@ -38,6 +38,7 @@ in the table below to find its file.
 | `FrameResult` | [frames.md](frames.md) |
 | `MetalError` | [errors.md](errors.md) |
 | `OpenConfiguration` | [configuration.md](configuration.md) |
+| `PhotoQualityPrioritization` | [configuration.md](configuration.md) |
 | `PhotosDestination` | [recording.md](recording.md) |
 | `ProcessingMetadata` | [frames.md](frames.md) |
 | `ProcessingParameters` | [image-processing.md](image-processing.md) |
@@ -63,7 +64,7 @@ in the table below to find its file.
 
 - [Camera Engine](camera-engine.md): `CameraEngine`, `CameraEngineProtocol`
 - [Lifecycle](lifecycle.md): `AppLifecyclePhase`
-- [Configuration](configuration.md): `OpenConfiguration`, `SessionCapabilities`, `FrameRateRange`, `StreamConfiguration`, `Size`, `Rect`
+- [Configuration](configuration.md): `OpenConfiguration`, `SessionCapabilities`, `PhotoQualityPrioritization`, `FrameRateRange`, `StreamConfiguration`, `Size`, `Rect`
 - [Camera Settings](camera-settings.md): `CameraSettings`, `CameraMode`, `WhiteBalanceMode`, `WhiteBalancePreset`, `CameraPosition`
 - [Image Processing](image-processing.md): `ProcessingParameters`
 - [Calibration](calibration.md): `CalibrationResult`, `RgbSample`, `WhiteBalanceGains`, `BlackPointDebug`, `BlackPointChannelStats`

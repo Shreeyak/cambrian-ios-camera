@@ -20,6 +20,12 @@ init(code: ErrorCode, message: String, isFatal: Bool)
 let code: ErrorCode
 ```
 
+### errorDescription
+
+```swift
+var errorDescription: String? { get }
+```
+
 ### isFatal
 
 ```swift
@@ -354,6 +360,12 @@ case textureWrapFailed(code: Int32)
 case unsupportedFormat
 ```
 
+### errorDescription
+
+```swift
+var errorDescription: String? { get }
+```
+
 ## RecordingError
 
 *Enum*
@@ -373,6 +385,14 @@ case appendFailed(status: Int)
 ```swift
 case cancelledByPause
 ```
+
+### RecordingError.cancelledByReconfiguration
+
+```swift
+case cancelledByReconfiguration
+```
+
+A crop change, a resolution change, a close or a recovery teardown ended the recording. `startRecording` throws it when the change lands while the writer is starting; no file is kept. `stopRecording` throws it when the change has already ended a running recording; the finished file was delivered by `.idle(lastUri:)` on `recordingStateStream()`. After a close, `stopRecording` throws `EngineError.notOpen` instead.
 
 ### RecordingError.diskFull
 
@@ -426,6 +446,12 @@ The output filename extension is not a supported video format. Only `.mp4` is su
 case writerStartFailed(status: Int)
 ```
 
+### errorDescription
+
+```swift
+var errorDescription: String? { get }
+```
+
 ## StillCaptureError
 
 *Enum*
@@ -477,3 +503,9 @@ case unsupportedImageFormat(String)
 ```
 
 The output filename extension is not a supported still-image format. Supported: `.png`, `.jpg`/`.jpeg`, `.tif`/`.tiff`. Associated value is the offending extension.
+
+### errorDescription
+
+```swift
+var errorDescription: String? { get }
+```

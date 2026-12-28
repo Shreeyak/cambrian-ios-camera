@@ -35,6 +35,8 @@ final class LifecycleTestHook {
     var parked = false
     /// Continuation the parked reconcile suspends on.
     var parkRelease: CheckedContinuation<Void, Never>?
+    /// Calls that have reached the wait for another call's recording drain.
+    var recordingStopWaiters = 0
 }
 
 public actor CameraEngine {
@@ -187,7 +189,14 @@ public actor CameraEngine {
     // own mailboxes need to be consulted (`currentTexture(stream:)`,
     // `currentPixelBuffer(stream:)`). Written exactly once per open / cleared
     // once per close; the mailbox holds a single pointer-sized reference.
-    private let _metalPipeline = Mailbox<MetalPipeline>()
+    // internal (not private) so `CameraEngine+TestSupport.swift` can reach it.
+    let _metalPipeline = Mailbox<MetalPipeline>()
+
+    /// `Frame.index` of the next pipeline's first frame.
+    ///
+    /// The index is monotonic within a session and a rebuild does not end the session,
+    /// so each swap saves it here (`saveNextFrameNumber()`) and `open()` resets it.
+    private var nextFrameNumber: UInt64 = 0
 
     // frame-metadata-signals: latest device KVO snapshot, shared by reference with
     // every MetalPipeline (passed into init, like the gate/token). The completion
@@ -375,10 +384,7 @@ public actor CameraEngine {
                 photoQualityPrioritization: configuration.photoQualityPrioritization)
         }
 
-        // 4. Metal pipeline — pass the shared submission gate (ADR-09).
-        guard let mtlDevice = MTLCreateSystemDefaultDevice() else {
-            throw EngineError.metal(MetalError.unsupportedFormat)
-        }
+        // 4. Metal pipeline.
         // Crop-on-open (camera-crop-config D3): separate crop *policy* (enabled vs
         // full-frame) from *geometry* so a later toggle/re-enable doesn't lose the
         // rect.
@@ -410,28 +416,10 @@ public actor CameraEngine {
         self.configuredCrop = openCrop
         self.cropEnabled = (openCrop != nil)
         currentTrackerHeight = configuration.trackerHeight
-        let pipeline = try MetalPipeline(
-            device: mtlDevice,
-            captureSize: captureSize,
-            outputSize: openOutputSize,
-            cropOrigin: openCropOrigin,
-            gate: submissionGate,
-            consumers: consumers,
-            engineSessionToken: sessionToken,
-            deviceSnapshot: deviceSnapshotMailbox,
-            trackerHeight: currentTrackerHeight
-        )
-        pipeline.onMetalError = { [weak self] mErr in
-            Task { [weak self] in
-                let err = CameraError(
-                    code: .unknownError,
-                    message: "metal: \(mErr)",
-                    isFatal: false
-                )
-                await self?.publishErrorAsync(err)
-                await self?.recovery?.enterRecovery(error: err)
-            }
-        }
+        nextFrameNumber = 0
+        recordingEndedByChange = false
+        let pipeline = try makePipeline(
+            captureSize: captureSize, outputSize: openOutputSize, cropOrigin: openCropOrigin)
 
         // 5. Wire sample buffer → Metal encode.
         //    Closure runs on delivery queue (ADR-02); pipeline is @unchecked Sendable.
@@ -623,6 +611,9 @@ public actor CameraEngine {
     ///
     /// Finishes consumer lane subscriptions cleanly (no throw). Recovery/restart
     /// uses `teardown(preserveConsumers:)` instead, which leaves them open.
+    ///
+    /// An active recording is finalized first and reported on
+    /// `recordingStateStream()`, as `setCropRegion(_:)` describes.
     public func close() async {
         await teardown(preserveConsumers: false)
         // A user close resets the recovery escalation budgets.
@@ -639,7 +630,9 @@ public actor CameraEngine {
     /// gap). A restart is transparent to consumers IFF it skips
     /// `ConsumerRegistry.release()` / `failAllLanes()`; lanes are terminated only by
     /// a user `close()` (clean finish) or the terminal fatal (`failAllLanes` throws).
-    private func teardown(preserveConsumers: Bool) async {
+    ///
+    /// Internal (not private) so the DEBUG test-support extension can drive it.
+    func teardown(preserveConsumers: Bool) async {
         sessionToken.wrappingIncrement(ordering: .sequentiallyConsistent)
         // Phase-2 §2b — abort any in-flight calibration.
         calibrationTask?.cancel()
@@ -660,6 +653,17 @@ public actor CameraEngine {
             .engine, "teardown: tearing down pipeline (preserveConsumers=\(preserveConsumers))")
         // Disarm watchdogs (placeholder; real watchdog disarm arrives Stage 09).
         submissionGate.store(false, ordering: .sequentiallyConsistent)
+        let session = cameraSession
+        // Close the MP4 while its pipeline still exists.
+        await endRecording(before: "teardown")
+        // Finalizing can suspend for seconds, long enough for another close to finish
+        // and for the host to open a new session, which is not this call's to end. A nil
+        // session is one a recovery teardown removed; a close must still complete then.
+        guard isOpen, cameraSession === session || cameraSession == nil else { return }
+        // All of this session's state is cleared before the awaits below. An overlapping
+        // close can finish during them, and the state then belongs to a newer session.
+        cameraSession = nil
+        metalPipeline = nil
         // Reset the reconcile decision so a later open() re-issues startRunning.
         // Without this, `startSessionIfNeeded` sees `reconciledSessionRunning == true`
         // (set on the first open, never cleared by close) and SKIPS startRunning on
@@ -668,12 +672,13 @@ public actor CameraEngine {
         // every engine reuse (setTargetFps, setResolution-via-reopen) at all
         // resolutions, independent of timing (a settle gap did not help).
         reconciledSessionRunning = false
-        if let session = cameraSession {
+        if let session {
             session.sessionQueue.sync { session.stopRunning() }
         }
-        if let device = cameraSession?.device {
-            await device.cancelKVO()
-        }
+        captureDelegate = nil
+        stillCapture = nil
+        _metalPipeline.store(nil)
+        deliveryQueue = nil
         // Diagnostics stream: finished only on a full close; a restart preserves it
         // so a subscribed consumer keeps receiving after the reopen.
         if !preserveConsumers {
@@ -697,15 +702,11 @@ public actor CameraEngine {
         if !preserveConsumers {
             await consumers.release()
         }
-        cameraSession = nil
-        captureDelegate = nil
-        metalPipeline = nil
-        stillCapture = nil
-        _metalPipeline.store(nil)
-        deliveryQueue = nil
+        await session?.device?.cancelKVO()
         // A restart does not publish `.closed` (recovery publishes `.recovering`,
-        // the reopen publishes `.streaming`); only a full close publishes `.closed`.
-        if !preserveConsumers {
+        // the reopen publishes `.streaming`); only a full close publishes `.closed`,
+        // unless an overlapping close already has.
+        if !preserveConsumers, isOpen, cameraSession == nil {
             publishState(.closed, kind: .command)
         }
     }
@@ -897,6 +898,7 @@ public actor CameraEngine {
             CameraKitLog.warning(
                 .engine, "[recovery] quick reopen \(recoveryReopensWithoutFrame)/\(maxQuick)")
             await teardown(preserveConsumers: true)
+            guard isAwaitingRecoveryReopen else { return }
             pendingRecoveryReopen = true
             _ = try await open(configuration: configuration)
             return
@@ -919,6 +921,7 @@ public actor CameraEngine {
             await teardown(preserveConsumers: true)
             try? await clock.sleep(
                 milliseconds: Int(Constants.fullRestartSettleSeconds * 1000))
+            guard isAwaitingRecoveryReopen else { return }
             pendingRecoveryReopen = true
             _ = try await open(configuration: configuration)
             return
@@ -935,6 +938,12 @@ public actor CameraEngine {
         // the rest. No reopen — the loop stops here.
         await close()
     }
+
+    /// Whether recovery's teardown still stands, so its reopen may go ahead.
+    ///
+    /// False once the user has closed the engine, or closed and opened it again, while
+    /// recovery was suspended. A recovery teardown leaves the engine open with no session.
+    private var isAwaitingRecoveryReopen: Bool { isOpen && cameraSession == nil }
 
     /// Full settings merge→couple→validate→commit→persist pipeline (Stage 03).
     ///
@@ -1081,8 +1090,15 @@ public actor CameraEngine {
     /// full-frame, so any active crop is dropped (re-apply via `setCropEnabled`/
     /// `setCropRegion`).
     ///
+    /// An active recording is finalized first and reported on
+    /// `recordingStateStream()`, as `setCropRegion(_:)` describes. A `size` the device
+    /// does not offer, or cannot run at the locked frame rate, throws and changes
+    /// nothing. If the device then refuses the change itself, the engine goes back to
+    /// the previous resolution and crop and throws, but the recording has ended.
+    ///
     /// - Throws: `EngineError.notOpen` if not yet open;
-    ///   `EngineError.settingsConflict` if `size` is not a supported format;
+    ///   `EngineError.settingsConflict` if `size` is not a supported format or cannot
+    ///   run at the locked frame rate;
     ///   `EngineError.calibrationInProgress` during calibration.
     public func setResolution(size: Size) async throws {
         guard let session = cameraSession else { throw EngineError.notOpen }
@@ -1095,52 +1111,43 @@ public actor CameraEngine {
         // throw a thinner `noSupportedFormat`; this richer check wins first.
         if let device = session.device {
             try Self.validateRequestedResolution(size, supportedSizes: await device.supportedSizes)
+            try await session.validateReconfigure(to: size)
         }
+
+        await endRecording(before: "resolution change")
+        // Finalizing can suspend for seconds and the actor is reentrant, so a close or
+        // a calibration may have run meanwhile.
+        guard cameraSession === session else { throw EngineError.notOpen }
+        if calibrationTask != nil { throw EngineError.calibrationInProgress }
 
         submissionGate.store(false, ordering: .sequentiallyConsistent)
-        await drainSubmittedFrame()
+        drainSubmittedFrame()
 
-        await session.stopRunningAsync()
+        // Cleared before the awaits below so that a `startRecording` arriving during
+        // them throws `.notOpen` instead of attaching to the outgoing pipeline, which
+        // stays in the mailbox until its replacement exists.
         metalPipeline = nil
-        _metalPipeline.store(nil)
-
-        try await session.reconfigureSize(size)
-
-        guard let mtlDevice = MTLCreateSystemDefaultDevice() else {
-            throw EngineError.metal(MetalError.unsupportedFormat)
+        await session.stopRunningAsync()
+        do {
+            try await session.reconfigureSize(size)
+            guard cameraSession === session else { throw EngineError.notOpen }
+            saveNextFrameNumber()
+            let pipeline = try makePipeline(captureSize: size)
+            metalPipeline = pipeline
+            _metalPipeline.store(pipeline)
+            // Seed preview mailboxes for the new pipeline so the lanes don't blank
+            // during a resolution change (measurements 2026-05-20 §1, P2b).
+            pipeline.seedPreviewMailboxes()
+        } catch {
+            CameraKitLog.error(.engine, "[resolution] change failed, going back: \(error)")
+            await restorePipelineAfterFailedChange(on: session)
+            throw error
         }
-        let pipeline = try MetalPipeline(
-            device: mtlDevice,
-            captureSize: size,
-            gate: submissionGate,
-            consumers: consumers,
-            engineSessionToken: sessionToken,
-            deviceSnapshot: deviceSnapshotMailbox,
-            trackerHeight: currentTrackerHeight
-        )
-        pipeline.onMetalError = { [weak self] mErr in
-            Task { [weak self] in
-                let err = CameraError(
-                    code: .unknownError,
-                    message: "metal: \(mErr)",
-                    isFatal: false
-                )
-                await self?.publishErrorAsync(err)
-                await self?.recovery?.enterRecovery(error: err)
-            }
-        }
-        metalPipeline = pipeline
-        _metalPipeline.store(pipeline)
-        // Seed preview mailboxes for the new pipeline so the lanes don't blank
-        // during a resolution change (measurements 2026-05-20 §1, P2b).
-        pipeline.seedPreviewMailboxes()
-
-        captureDelegate?.framesToLog = 1
-        submissionGate.store(true, ordering: .sequentiallyConsistent)
-        await session.startRunningAsync()
+        await resumeDelivery(on: session)
         CameraKitLog.notice(
             .engine,
             "[resolution] startRunning returned sessionRunning=\(session.avSession.isRunning)")
+        guard cameraSession === session else { throw EngineError.notOpen }
         // The rebuilt pipeline is full-frame — keep crop policy honest. The
         // remembered geometry (`configuredCrop`) may no longer fit the new
         // resolution, so it is cleared; a later enable uses the default
@@ -1150,6 +1157,29 @@ public actor CameraEngine {
         configuredCrop = nil
         // Phase-2 §2c: emit active-config-changed.
         publishStreamConfiguration()
+    }
+
+    /// Puts the last working pipeline back in service after a failed `setResolution`.
+    private func restorePipelineAfterFailedChange(on session: CameraSession) async {
+        guard cameraSession === session, let previous = _metalPipeline.latest else { return }
+        // Undoes the device change when it was the new pipeline that failed. If the
+        // device refused the change, it is still at this size.
+        try? await session.reconfigureSize(previous.captureSize)
+        guard cameraSession === session else { return }
+        metalPipeline = previous
+        await resumeDelivery(on: session)
+    }
+
+    /// Reopens the GPU gate and restarts a stopped session, as far as the phase allows.
+    ///
+    /// The host may have left the foreground while the session was stopped;
+    /// `reconcile()` does the rest when it returns.
+    private func resumeDelivery(on session: CameraSession) async {
+        captureDelegate?.framesToLog = 1
+        setGate(currentPhase == .active)
+        if currentPhase != .background {
+            await session.startRunningAsync()
+        }
     }
 
     // MARK: - App lifecycle (reconciliation)
@@ -1229,6 +1259,9 @@ public actor CameraEngine {
     ///
     /// The black point is part of the pre-grade normalization (linear light),
     /// derived statistically by `calibrateBlack()` from the raw natural lane.
+    ///
+    /// The parameters stay in effect across `setCropRegion`, `setCropEnabled` and
+    /// `setResolution`.
     public func setProcessingParams(_ params: ProcessingParameters) async {
         // Route through the mutex so the delivery-queue snapshot in encode() is always coherent.
         metalPipeline?.uniforms.withLock { storage in
@@ -1283,6 +1316,17 @@ public actor CameraEngine {
     /// session is NOT reconfigured. Overrides state.md #67 (which recommended
     /// dropping this API); see DECISIONS.md.
     ///
+    /// The change replaces the pipeline that feeds a recording, so an active recording
+    /// ends first. The engine finalizes the file, publishes `.finalizing` then
+    /// `.idle(lastUri:)` on `recordingStateStream()`, and only then applies the crop.
+    /// `lastUri` is the finished file, or `nil` if no frame had been recorded. A later
+    /// `stopRecording()` throws `EngineError.recording(.cancelledByReconfiguration)`.
+    /// A rejected `rect` throws without ending the recording.
+    ///
+    /// With `RecordingOptions.photosDestination` `.copy` or `.move`, this call also
+    /// waits for the Photos publish, and after a successful `.move` the file at
+    /// `lastUri` is gone.
+    ///
     /// - Throws: `EngineError.notOpen` if the session is not open.
     /// - Throws: `EngineError.calibrationInProgress` if a calibration is in
     ///   flight (the rebuild would invalidate its pipeline reference).
@@ -1293,11 +1337,8 @@ public actor CameraEngine {
         // A pipeline rebuild would strand an in-flight calibration's reference.
         if calibrationTask != nil { throw EngineError.calibrationInProgress }
 
-        let captureSize = pipeline.captureSize
-        try validateCropRegion(rect, captureSize: captureSize)
-        try await rebuildPipelineForCrop(
-            outputSize: Size(width: rect.width, height: rect.height),
-            cropOrigin: (rect.x, rect.y))
+        try validateCropRegion(rect, captureSize: pipeline.captureSize)
+        try await rebuildPipelineForCrop(rect)
 
         // Setting a crop region implies crop is enabled; remember the geometry so a
         // later disable→re-enable restores it (camera-crop-config D3).
@@ -1343,6 +1384,9 @@ public actor CameraEngine {
     /// (full-frame output) while preserving `configuredCrop` so a later enable
     /// restores it.
     ///
+    /// An active recording is finalized first and reported on
+    /// `recordingStateStream()`, as `setCropRegion(_:)` describes.
+    ///
     /// - Throws: `EngineError.notOpen` if the session is not open;
     ///   `EngineError.calibrationInProgress` during calibration;
     ///   `EngineError.settingsConflict` if a remembered crop no longer fits the
@@ -1355,14 +1399,12 @@ public actor CameraEngine {
         if enabled {
             let rect = configuredCrop ?? Self.centeredDefaultCrop(in: captureSize)
             try validateCropRegion(rect, captureSize: captureSize)
-            try await rebuildPipelineForCrop(
-                outputSize: Size(width: rect.width, height: rect.height),
-                cropOrigin: (rect.x, rect.y))
+            try await rebuildPipelineForCrop(rect)
             currentCropRegion = rect
             configuredCrop = rect
             cropEnabled = true
         } else {
-            try await rebuildPipelineForCrop(outputSize: nil, cropOrigin: (0, 0))
+            try await rebuildPipelineForCrop(nil)
             currentCropRegion = nil
             cropEnabled = false
             // configuredCrop intentionally retained for a later re-enable.
@@ -1372,29 +1414,59 @@ public actor CameraEngine {
 
     /// Rebuilds the `MetalPipeline` for a crop change.
     ///
-    /// Gate-off, drain, recreate with the new `outputSize`/`cropOrigin` (the AVF
-    /// session is unchanged, unlike `setResolution`), re-seed, gate-on. Shared by
-    /// `setCropRegion`/`setCropEnabled`.
+    /// End any recording, gate-off, drain, recreate with the new output size and
+    /// origin (the AVF session is unchanged, unlike `setResolution`), re-seed,
+    /// gate-on. Shared by `setCropRegion`/`setCropEnabled`.
     ///
-    /// `outputSize == nil` → full-frame output at the capture resolution.
-    /// Precondition: `metalPipeline != nil` and no calibration in flight (callers
-    /// check). Runs on the actor.
-    private func rebuildPipelineForCrop(
-        outputSize: Size?, cropOrigin: (x: Int, y: Int)
-    ) async throws {
-        guard let pipeline = metalPipeline else { throw EngineError.notOpen }
+    /// `rect == nil` → full-frame output at the capture resolution. Callers validate
+    /// first, so that a rejected request leaves the recording running.
+    private func rebuildPipelineForCrop(_ rect: Rect?) async throws {
+        let session = cameraSession
+        await endRecording(before: "crop change")
+        // Finalizing can suspend for seconds and the actor is reentrant, so a close, a
+        // reopen, a calibration or a resolution change may have run meanwhile.
+        guard cameraSession === session, let pipeline = metalPipeline else {
+            throw EngineError.notOpen
+        }
+        if calibrationTask != nil { throw EngineError.calibrationInProgress }
         let captureSize = pipeline.captureSize
+        if let rect { try validateCropRegion(rect, captureSize: captureSize) }
 
+        // Runs on failure too: the current pipeline then stays in service. The host may
+        // have left the foreground while the recording finalized; `reconcile()` reopens
+        // the gate when it returns.
+        defer { setGate(currentPhase == .active) }
         submissionGate.store(false, ordering: .sequentiallyConsistent)
-        await drainSubmittedFrame()
+        drainSubmittedFrame()
 
-        metalPipeline = nil
-        _metalPipeline.store(nil)
+        saveNextFrameNumber()
+        let newPipeline = try makePipeline(
+            captureSize: captureSize,
+            outputSize: rect.map { Size(width: $0.width, height: $0.height) },
+            cropOrigin: rect.map { ($0.x, $0.y) } ?? (0, 0))
+        metalPipeline = newPipeline
+        _metalPipeline.store(newPipeline)
+        // Seed preview mailboxes so the lanes don't blank during the crop change
+        // (measurements 2026-05-20 §1, P2b).
+        newPipeline.seedPreviewMailboxes()
+    }
 
+    /// Builds a `MetalPipeline` that carries the engine state a new one lacks.
+    ///
+    /// A new pipeline starts at the identity grade, so `currentProcessing` is written
+    /// into its uniforms here, before any caller can publish it to the delivery queue.
+    /// `open()`, `setResolution` and the crop rebuild all construct through this
+    /// function. `open()` then applies the persisted parameters on top. Numbering
+    /// continues from `nextFrameNumber`.
+    private func makePipeline(
+        captureSize: Size,
+        outputSize: Size? = nil,
+        cropOrigin: (x: Int, y: Int) = (0, 0)
+    ) throws -> MetalPipeline {
         guard let mtlDevice = MTLCreateSystemDefaultDevice() else {
             throw EngineError.metal(MetalError.unsupportedFormat)
         }
-        let newPipeline = try MetalPipeline(
+        let pipeline = try MetalPipeline(
             device: mtlDevice,
             captureSize: captureSize,
             outputSize: outputSize,
@@ -1403,9 +1475,13 @@ public actor CameraEngine {
             consumers: consumers,
             engineSessionToken: sessionToken,
             deviceSnapshot: deviceSnapshotMailbox,
-            trackerHeight: currentTrackerHeight
+            trackerHeight: currentTrackerHeight,
+            firstFrameNumber: nextFrameNumber
         )
-        newPipeline.onMetalError = { [weak self] mErr in
+        if let currentProcessing {
+            pipeline.uniforms.withLock { $0.color = ColorUniform(currentProcessing) }
+        }
+        pipeline.onMetalError = { [weak self] mErr in
             Task { [weak self] in
                 let err = CameraError(
                     code: .unknownError,
@@ -1416,13 +1492,21 @@ public actor CameraEngine {
                 await self?.recovery?.enterRecovery(error: err)
             }
         }
-        metalPipeline = newPipeline
-        _metalPipeline.store(newPipeline)
-        // Seed preview mailboxes so the lanes don't blank during the crop change
-        // (measurements 2026-05-20 §1, P2b).
-        newPipeline.seedPreviewMailboxes()
+        return pipeline
+    }
 
-        submissionGate.store(true, ordering: .sequentiallyConsistent)
+    /// Ends the live pipeline's numbering and stores it for the pipeline replacing it.
+    ///
+    /// Closes the gate, which an overlapping change or `reconcile()` may have reopened;
+    /// the empty sync then waits out a `renderFrame` that had passed the gate check, so
+    /// the number is final. The caller must swap without suspending and then reopen the
+    /// gate. Reads the mailbox, which holds the pipeline that numbered the latest frame
+    /// even while a `setResolution` has `metalPipeline` cleared.
+    private func saveNextFrameNumber() {
+        guard let live = _metalPipeline.latest else { return }
+        submissionGate.store(false, ordering: .sequentiallyConsistent)
+        deliveryQueue?.sync {}
+        nextFrameNumber = live.frameNumber
     }
 
     /// Largest even integer `≤ v` (for non-negative `v`).
@@ -2283,11 +2367,19 @@ public actor CameraEngine {
     // MARK: - Stage 10: Recording
 
     var recording: Recording?
+    /// The writer drain in progress, if any; every concurrent stop awaits this one.
+    private var recordingStop: Task<String, Never>?
+    /// Whether the most recent recording was ended by `endRecording(before:)`.
+    private var recordingEndedByChange = false
     private nonisolated let recordingContinuationBox =
         Mutex<AsyncStream<RecordingState>.Continuation?>(nil)
     private let cachedRecordingStream = Mailbox<AsyncStream<RecordingState>>()
     // internal (not private) so `CameraEngine+TestSupport.swift` can reach it.
     var assetWriterFactory: AssetWriterFactory = DefaultAssetWriterFactory.make
+    // Publishes a finished recording to Photos; tests swap it to hold the publish open.
+    var recordingPublisher: @Sendable (URL, PhotosDestination) async throws -> Void = {
+        try await PhotosLibraryClient.publish(url: $0, kind: .video, destination: $1)
+    }
 
     /// Returns a stream of `RecordingState` transitions.
     ///
@@ -2304,14 +2396,29 @@ public actor CameraEngine {
         return stream
     }
 
-    private func publishRecordingState(_ s: RecordingState) {
+    // Nonisolated so that `Recording` can call it synchronously: a hop onto the engine
+    // through a Task per state would let two states change places.
+    nonisolated private func publishRecordingState(_ s: RecordingState) {
         recordingContinuationBox.withLock { $0?.yield(s) }
     }
 
     /// Starts a recording session using the current capture pipeline.
     ///
+    /// The recording ends when `stopRecording()` is called, or earlier when the app is
+    /// backgrounded, the crop or resolution changes, the engine closes, or the engine
+    /// tears the camera down to recover from a fault. An early end finalizes the file
+    /// and is reported on `recordingStateStream()`; see `setCropRegion(_:)`.
+    ///
     /// - Throws: `EngineError.notOpen` if the engine has not been opened.
+    /// - Throws: `EngineError.recording(_:)` with `.cancelledByReconfiguration` or
+    ///   `.cancelledByPause` if one of those events lands while the writer is starting.
     public func startRecording(options: RecordingOptions) async throws -> RecordingStart {
+        // Let the previous file close first; the check after `rec.start` below relies on
+        // any drain it sees being this recording's own.
+        if let recordingStop {
+            lifecycleTestHook?.recordingStopWaiters += 1
+            _ = await recordingStop.value
+        }
         guard isOpen, let session = cameraSession, let pipeline = metalPipeline else {
             throw EngineError.notOpen
         }
@@ -2326,18 +2433,50 @@ public actor CameraEngine {
             }
         }
         let hooks = Recording.Hooks(
-            publishState: { [weak self] s in
-                Task { [weak self] in await self?.publishRecordingStateFromHook(s) }
-            },
+            publishState: { [weak self] s in self?.publishRecordingState(s) },
             emitError: { [weak self] err in
                 Task { [weak self] in await self?.publishErrorAsync(err) }
             }
         )
         let rec = Recording(clock: clock, hooks: hooks, writerFactory: assetWriterFactory)
         self.recording = rec
-        let start = try await rec.start(options: options, captureSize: pipeline.captureSize)
+        recordingEndedByChange = false
+        let start: RecordingStart
+        do {
+            start = try await rec.start(options: options, captureSize: pipeline.captureSize)
+        } catch {
+            // `recording` non-nil means active; a start that threw is not.
+            if recording === rec { recording = nil }
+            throw error
+        }
+        // An engine stop may have run since this call began. It found nothing to finalize
+        // yet, so the writer that has started since is closed here. The phase check
+        // covers a backgrounding that landed before `recording` was set.
+        guard recording === rec, metalPipeline === pipeline, recordingStop == nil,
+            currentPhase != .background
+        else {
+            _ = await rec.stopOrDiscardIfEmpty()
+            if recording === rec { recording = nil }
+            throw EngineError.recording(
+                currentPhase == .background ? .cancelledByPause : .cancelledByReconfiguration)
+        }
         pipeline.isRecording.store(true, ordering: .sequentiallyConsistent)
         return start
+    }
+
+    /// Ends every active recording before `change` replaces or removes the pipeline.
+    ///
+    /// The app sees the same transitions as for a backgrounding: `.finalizing`, then
+    /// `.idle(lastUri:)`. Returns with no recording active and no drain in progress; it
+    /// loops because a new `startRecording` can arrive while a file is published to
+    /// Photos.
+    private func endRecording(before change: String) async {
+        while recording != nil || recordingStop != nil {
+            // A drain already in progress was started by someone else's stop.
+            if recordingStop == nil { recordingEndedByChange = true }
+            CameraKitLog.notice(.engine, "[recording] \(change) — finalizing the active recording first")
+            _ = await finalizeActiveRecording(discardIfEmpty: true)
+        }
     }
 
     /// Stops the active recording session and returns the output file URI.
@@ -2353,8 +2492,14 @@ public actor CameraEngine {
     /// - Returns: The on-disk URI of the recorded file. With `.move` and a
     ///   successful Photos publish, the file at this URI no longer exists —
     ///   Photos owns the bytes.
+    /// - Throws: `EngineError.recording(.cancelledByReconfiguration)` if a crop change,
+    ///   a resolution change or a recovery teardown has already ended the recording. The
+    ///   file's URI was delivered by `.idle(lastUri:)` on `recordingStateStream()`.
     /// - Throws: `EngineError.notOpen` if no recording is active or the engine is not open.
     public func stopRecording() async throws -> String {
+        if isOpen, recording == nil, recordingEndedByChange {
+            throw EngineError.recording(.cancelledByReconfiguration)
+        }
         guard recording != nil,
             metalPipeline != nil,
             let session = cameraSession
@@ -2376,16 +2521,35 @@ public actor CameraEngine {
     /// Drains the writer — the drain is wrapped in a `UIApplication`
     /// background-task assertion inside `Recording.stop`,
     /// 06-capture-and-recording.md §Background drain — then optionally
-    /// publishes the result to Photos. Shared by `stopRecording()` and
-    /// `reconcile()`'s `.background` path. Returns the output URI, or `""`
-    /// when no recording is active.
-    func finalizeActiveRecording() async -> String {
-        guard let rec = recording, let pipeline = metalPipeline else { return "" }
-        pipeline.isRecording.store(false, ordering: .sequentiallyConsistent)
-        let uri = await rec.stop()
+    /// publishes the result to Photos. Shared by `stopRecording()`,
+    /// `reconcile()`'s `.background` path and `endRecording(before:)`. Returns the
+    /// output URI, or `""` when no recording is active or an empty one was discarded.
+    ///
+    /// The drain is single-flight: a caller that arrives during one waits for it and
+    /// returns its URI, so the file is closed for every caller and published to Photos
+    /// once.
+    func finalizeActiveRecording(discardIfEmpty: Bool = false) async -> String {
+        if let recordingStop {
+            lifecycleTestHook?.recordingStopWaiters += 1
+            return await recordingStop.value
+        }
+        guard let rec = recording else { return "" }
+        let pipeline = metalPipeline
+        pipeline?.isRecording.store(false, ordering: .sequentiallyConsistent)
+        let stop = Task {
+            let uri = discardIfEmpty ? await rec.stopOrDiscardIfEmpty() : await rec.stop()
+            // A `startRecording` that overlapped the drain may have replaced both.
+            if recording === rec {
+                recording = nil
+                pipeline?.onEncodedBufferReady = nil
+            }
+            recordingStop = nil
+            return uri
+        }
+        recordingStop = stop
+        let uri = await stop.value
         let destination = await rec.photosDestination
-        self.recording = nil
-        pipeline.onEncodedBufferReady = nil
+        guard !uri.isEmpty else { return uri }
 
         // Optional Photos publish — runs after Recording.stop so it does not
         // pin the recording state machine. Bug-14 stop-promptness is preserved
@@ -2395,9 +2559,7 @@ public actor CameraEngine {
         if destination != .none {
             let url = URL(fileURLWithPath: uri)
             do {
-                try await PhotosLibraryClient.publish(
-                    url: url, kind: .video, destination: destination
-                )
+                try await recordingPublisher(url, destination)
                 CameraKitLog.notice(
                     .engine,
                     "[recording] published-to-photos uri=\(uri) destination=\(destination.rawValue)"
@@ -2422,10 +2584,6 @@ public actor CameraEngine {
         return uri
     }
 
-    func publishRecordingStateFromHook(_ s: RecordingState) {
-        publishRecordingState(s)
-    }
-
     func onEncodedBufferReady(_ buffer: CVPixelBuffer, pts: CMTime) async {
         guard let rec = recording else { return }
         _ = await rec.submitEncodedBuffer(buffer, pts: pts)
@@ -2443,7 +2601,8 @@ public actor CameraEngine {
     ///
     /// Bounds the drain window to FRAME_LATENCY_BUDGET_MS (ADR-09).
     /// No-op if no buffer has been committed yet this session.
-    func drainSubmittedFrame() async {
+    /// Synchronous so that a pipeline swap that drains first cannot be interleaved.
+    func drainSubmittedFrame() {
         metalPipeline?.drainLastBuffer()
     }
 

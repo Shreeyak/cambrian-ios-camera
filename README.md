@@ -163,3 +163,6 @@ Neither CameraKit (the Swift package) nor `cambrian_ios_camera` (the Flutter plu
 ## Development
 
 See `CLAUDE.md` for project conventions (build/test commands, scaffold discipline, test-on-iPad invariants, the `xcode-build-server` LSP bridge setup, etc.).
+
+**Device logs:** use `ferry`. `ferry logs capture pull --session last` snapshots the log of the last app launch;
+`ferry logs capture start`, then `ferry logs capture grep <pattern>`, follows a running app. See `ferry --help`.
