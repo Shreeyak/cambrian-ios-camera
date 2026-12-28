@@ -134,7 +134,7 @@ Discards the white-balance + white-point coefficients (software only) and disabl
 func close() async
 ```
 
-Closes the camera session and releases all resources. Finishes consumer lane subscriptions cleanly (no throw). Recovery/restart uses `teardown(preserveConsumers:)` instead, which leaves them open.
+Closes the camera session and releases all resources. Finishes consumer lane subscriptions cleanly (no throw). Recovery/restart uses `teardown(preserveConsumers:)` instead, which leaves them open. An active recording is finalized first and reported on `recordingStateStream()`, as `setCropRegion(_:)` describes.
 
 ### currentPixelBuffer(stream:)
 
@@ -294,17 +294,6 @@ func recordingStateStream() -> AsyncStream<RecordingState>
 
 Returns a stream of `RecordingState` transitions. Cached — multiple callers receive the same stream.
 
-### sampleCenterPatch()
-
-```swift
-func sampleCenterPatch() async throws -> RgbSample
-```
-
-Samples processedTex's CENTER_PATCH_SIZE_PX x CENTER_PATCH_SIZE_PX center, awaits completion, sorts each channel and returns the trimmed mean per CENTER_PATCH_TRIM_PERCENT.
-
-- Throws: `EngineError.notOpen` if the session is not open.
-- Throws: `EngineError.metal(_:)` on Metal failures.
-
 ### setCenterCrop(width:height:offsetX:offsetY:)
 
 ```swift
@@ -321,7 +310,7 @@ Sets a crop by output size plus an optional center displacement, computing the p
 func setCropEnabled(_ enabled: Bool) async throws
 ```
 
-Enables or disables crop without re-specifying geometry (camera-crop-config D3). Disabling rebuilds at full capture resolution (full-frame output) while preserving `configuredCrop` so a later enable restores it.
+Enables or disables crop without re-specifying geometry (camera-crop-config D3). Disabling rebuilds at full capture resolution (full-frame output) while preserving `configuredCrop` so a later enable restores it. An active recording is finalized first and reported on `recordingStateStream()`, as `setCropRegion(_:)` describes.
 
 - Throws: `EngineError.notOpen` if the session is not open; `EngineError.calibrationInProgress` during calibration; `EngineError.settingsConflict` if a remembered crop no longer fits the active resolution.
 
@@ -331,7 +320,7 @@ Enables or disables crop without re-specifying geometry (camera-crop-config D3).
 func setCropRegion(_ rect: Rect) async throws
 ```
 
-P2a: applies a TRUE crop — the natural/processed output resolution becomes the crop-region size. The AVCaptureSession keeps producing full capture-resolution buffers; Pass-1 reads the `rect`-offset sub-region at 1:1 into `rect.width × rect.height` output textures (no zoom, no masking). Implemented by recreating the `MetalPipeline` with the new `outputSize`/`cropOrigin` — the capture resolution is unchanged, so (unlike `setResolution`) the AVF session is NOT reconfigured.
+P2a: applies a TRUE crop — the natural/processed output resolution becomes the crop-region size. The AVCaptureSession keeps producing full capture-resolution buffers; Pass-1 reads the `rect`-offset sub-region at 1:1 into `rect.width × rect.height` output textures (no zoom, no masking). Implemented by recreating the `MetalPipeline` with the new `outputSize`/`cropOrigin` — the capture resolution is unchanged, so (unlike `setResolution`) the AVF session is NOT reconfigured. The change replaces the pipeline that feeds a recording, so an active recording ends first. The engine finalizes the file, publishes `.finalizing` then `.idle(lastUri:)` on `recordingStateStream()`, and only then applies the crop. `lastUri` is the finished file, or `nil` if no frame had been recorded. A later `stopRecording()` throws `EngineError.recording(.cancelledByReconfiguration)`. A rejected `rect` throws without ending the recording. With `RecordingOptions.photosDestination` `.copy` or `.move`, this call also waits for the Photos publish, and after a successful `.move` the file at `lastUri` is gone.
 
 - Throws: `EngineError.notOpen` if the session is not open.
 - Throws: `EngineError.calibrationInProgress` if a calibration is in flight (the rebuild would invalidate its pipeline reference).
@@ -354,7 +343,7 @@ Update the host's current lifecycle phase. Never throws; safe on every transitio
 func setProcessingParams(_ params: ProcessingParameters) async
 ```
 
-Wholesale replacement. **Pipeline order (`Shaders/ColorShaders.metal`):** 0. Normalization (linear light, pre-grade: black point / WB chroma / white point, fused affine) → 1. Brightness → 2. Contrast → 3. Saturation → 4. Gamma. The black point is part of the pre-grade normalization (linear light), derived statistically by `calibrateBlack()` from the raw natural lane.
+Wholesale replacement. **Pipeline order (`Shaders/ColorShaders.metal`):** 0. Normalization (linear light, pre-grade: black point / WB chroma / white point, fused affine) → 1. Brightness → 2. Contrast → 3. Saturation → 4. Gamma. The black point is part of the pre-grade normalization (linear light), derived statistically by `calibrateBlack()` from the raw natural lane. The parameters stay in effect across `setCropRegion`, `setCropEnabled` and `setResolution`.
 
 ### setResolution(size:)
 
@@ -362,9 +351,9 @@ Wholesale replacement. **Pipeline order (`Shaders/ColorShaders.metal`):** 0. Nor
 func setResolution(size: Size) async throws
 ```
 
-Session-only teardown + re-select format + restart for new resolution. The requested `size` is validated against the device's supported formats (camera-crop-config D1) before the reconfigure; the rebuilt pipeline is full-frame, so any active crop is dropped (re-apply via `setCropEnabled`/ `setCropRegion`).
+Session-only teardown + re-select format + restart for new resolution. The requested `size` is validated against the device's supported formats (camera-crop-config D1) before the reconfigure; the rebuilt pipeline is full-frame, so any active crop is dropped (re-apply via `setCropEnabled`/ `setCropRegion`). An active recording is finalized first and reported on `recordingStateStream()`, as `setCropRegion(_:)` describes. A `size` the device does not offer, or cannot run at the locked frame rate, throws and changes nothing. If the device then refuses the change itself, the engine goes back to the previous resolution and crop and throws, but the recording has ended.
 
-- Throws: `EngineError.notOpen` if not yet open; `EngineError.settingsConflict` if `size` is not a supported format; `EngineError.calibrationInProgress` during calibration.
+- Throws: `EngineError.notOpen` if not yet open; `EngineError.settingsConflict` if `size` is not a supported format or cannot run at the locked frame rate; `EngineError.calibrationInProgress` during calibration.
 
 ### startRecording(options:)
 
@@ -372,9 +361,10 @@ Session-only teardown + re-select format + restart for new resolution. The reque
 func startRecording(options: RecordingOptions) async throws -> RecordingStart
 ```
 
-Starts a recording session using the current capture pipeline.
+Starts a recording session using the current capture pipeline. The recording ends when `stopRecording()` is called, or earlier when the app is backgrounded, the crop or resolution changes, the engine closes, or the engine tears the camera down to recover from a fault. An early end finalizes the file and is reported on `recordingStateStream()`; see `setCropRegion(_:)`.
 
 - Throws: `EngineError.notOpen` if the engine has not been opened.
+- Throws: `EngineError.recording(_:)` with `.cancelledByReconfiguration` or `.cancelledByPause` if one of those events lands while the writer is starting.
 
 ### stateStream()
 
@@ -393,6 +383,7 @@ func stopRecording() async throws -> String
 Stops the active recording session and returns the output file URI. If `RecordingOptions.photosDestination` was `.copy` or `.move`, the resulting `.mp4` is also published to the Photos library before this method returns. The Photos round-trip adds a few hundred ms to wall time. Failures are non-fatal: the file at `uri` is always preserved (even when `.move` was requested), and a non-fatal `CameraError` is emitted on `errorStream()`. See `PhotosLibraryClient` for the full contract and known error codes.
 
 - Returns: The on-disk URI of the recorded file. With `.move` and a successful Photos publish, the file at this URI no longer exists — Photos owns the bytes.
+- Throws: `EngineError.recording(.cancelledByReconfiguration)` if a crop change, a resolution change or a recovery teardown has already ended the recording. The file's URI was delivered by `.idle(lastUri:)` on `recordingStateStream()`.
 - Throws: `EngineError.notOpen` if no recording is active or the engine is not open.
 
 ### streamConfigurationStream()
@@ -448,6 +439,14 @@ func captureImage(outputURL: URL?, photosDestination: PhotosDestination) async t
 ```swift
 func captureNaturalPicture(outputURL: URL?, photosDestination: PhotosDestination) async throws -> StillCaptureOutput
 ```
+
+### captureNaturalPictureBuffer()
+
+```swift
+func captureNaturalPictureBuffer() async throws -> PixelHandle
+```
+
+In-memory natural (pre-grade) still as a leased ``PixelHandle`` (no disk/Photos).
 
 ### clearBlackPoint()
 

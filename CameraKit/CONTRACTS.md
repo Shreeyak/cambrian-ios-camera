@@ -220,6 +220,16 @@ func _setRecoveryBudgetsForTest(maxQuick: Int, maxFullRestarts: Int) {
 ⋮----
 func _markOpenForTest() {
 ⋮----
+func _installPipelineForTest(captureSize: Size) throws {
+⋮----
+let pipeline = try MetalPipeline(
+⋮----
+func _teardownForRecoveryForTest() async {
+⋮----
+var _recordingStopWaitersForTest: Int { lifecycleTestHook?.recordingStopWaiters ?? 0 }
+⋮----
+func _setRecordingPublisherForTest(
+⋮----
 var _currentStateForTest: SessionState { stateMachine.current }
 ⋮----
 var _currentPhaseForTest: AppLifecyclePhase { currentPhase }
@@ -265,6 +275,8 @@ var parkArmed = false
 var parked = false
 ⋮----
 var parkRelease: CheckedContinuation<Void, Never>?
+⋮----
+var recordingStopWaiters = 0
 ⋮----
 var cameraSession: CameraSession?
 var captureDelegate: CaptureDelegate?
@@ -336,7 +348,9 @@ nonisolated let submissionGate: ManagedAtomic<Bool> = ManagedAtomic(true)
 ⋮----
 nonisolated let sessionToken: ManagedAtomic<UInt64> = ManagedAtomic(0)
 ⋮----
-private let _metalPipeline = Mailbox<MetalPipeline>()
+let _metalPipeline = Mailbox<MetalPipeline>()
+⋮----
+private var nextFrameNumber: UInt64 = 0
 ⋮----
 private let deviceSnapshotMailbox = Mailbox<DeviceStateSnapshot>()
 ⋮----
@@ -374,9 +388,7 @@ let openOutputSize: Size?
 let openCropOrigin: (x: Int, y: Int)
 let openCrop: Rect?
 ⋮----
-let pipeline = try MetalPipeline(
-⋮----
-let err = CameraError(
+let pipeline = try makePipeline(
 ⋮----
 let gpu = Watchdog(kind: .gpu, clock: clock) { [weak self] fire in
 ⋮----
@@ -409,7 +421,9 @@ let delivered = await awaitFirstFrame(timeout: .seconds(timeoutS))
 ⋮----
 public func close() async {
 ⋮----
-private func teardown(preserveConsumers: Bool) async {
+func teardown(preserveConsumers: Bool) async {
+⋮----
+let session = cameraSession
 ⋮----
 public func stateStream() -> AsyncStream<SessionState> {
 ⋮----
@@ -451,6 +465,8 @@ func performRecoveryReopen(configuration: OpenConfiguration) async throws {
 let maxQuick = recoveryMaxRetriesOverride ?? Constants.recoveryQuickReopens
 let maxRestarts = maxFullRestartsOverride ?? Constants.maxFullRestarts
 ⋮----
+private var isAwaitingRecoveryReopen: Bool { isOpen && cameraSession == nil }
+⋮----
 static func fpsConstrainedExposureRange(
 ⋮----
 let ceilingNs = Int64(1_000_000_000 / max(1, lockedFps))
@@ -486,6 +502,12 @@ var g = p
 ⋮----
 public func setResolution(size: Size) async throws {
 ⋮----
+let pipeline = try makePipeline(captureSize: size)
+⋮----
+private func restorePipelineAfterFailedChange(on session: CameraSession) async {
+⋮----
+private func resumeDelivery(on session: CameraSession) async {
+⋮----
 public func dumpDeviceFormats() async -> [String] {
 ⋮----
 public nonisolated func currentProcessedTexture() -> (any MTLTexture)? {
@@ -504,19 +526,27 @@ private func validateCropRegion(_ rect: Rect, captureSize: Size) throws {
 ⋮----
 public func setCropRegion(_ rect: Rect) async throws {
 ⋮----
-let captureSize = pipeline.captureSize
-⋮----
 public func setCenterCrop(
 ⋮----
 let rect = Self.centerCropRect(
 ⋮----
 public func setCropEnabled(_ enabled: Bool) async throws {
 ⋮----
+let captureSize = pipeline.captureSize
+⋮----
 let rect = configuredCrop ?? Self.centeredDefaultCrop(in: captureSize)
 ⋮----
-private func rebuildPipelineForCrop(
+private func rebuildPipelineForCrop(_ rect: Rect?) async throws {
 ⋮----
-let newPipeline = try MetalPipeline(
+let newPipeline = try makePipeline(
+⋮----
+private func makePipeline(
+⋮----
+let pipeline = try MetalPipeline(
+⋮----
+let err = CameraError(
+⋮----
+private func saveNextFrameNumber() {
 ⋮----
 private static func evenDown(_ v: Int) -> Int { v - (v % 2) }
 ⋮----
@@ -662,17 +692,23 @@ public func captureNaturalPicture(
 let snap = await session.device?.lastSnapshot
 ⋮----
 var recording: Recording?
+⋮----
+private var recordingStop: Task<String, Never>?
+⋮----
+private var recordingEndedByChange = false
 private nonisolated let recordingContinuationBox =
 ⋮----
 private let cachedRecordingStream = Mailbox<AsyncStream<RecordingState>>()
 ⋮----
 var assetWriterFactory: AssetWriterFactory = DefaultAssetWriterFactory.make
 ⋮----
+var recordingPublisher: @Sendable (URL, PhotosDestination) async throws -> Void = {
+⋮----
 public func recordingStateStream() -> AsyncStream<RecordingState> {
 ⋮----
 let stream = AsyncStream<RecordingState>(
 ⋮----
-private func publishRecordingState(_ s: RecordingState) {
+nonisolated private func publishRecordingState(_ s: RecordingState) {
 ⋮----
 public func startRecording(options: RecordingOptions) async throws -> RecordingStart {
 ⋮----
@@ -680,7 +716,9 @@ let hooks = Recording.Hooks(
 ⋮----
 let rec = Recording(clock: clock, hooks: hooks, writerFactory: assetWriterFactory)
 ⋮----
-let start = try await rec.start(options: options, captureSize: pipeline.captureSize)
+let start: RecordingStart
+⋮----
+private func endRecording(before change: String) async {
 ⋮----
 public func stopRecording() async throws -> String {
 ⋮----
@@ -690,9 +728,15 @@ let uri = await finalizeActiveRecording()
 ⋮----
 let stopDurationMs = clock.nowMs() - stopStartMs
 ⋮----
-func finalizeActiveRecording() async -> String {
+func finalizeActiveRecording(discardIfEmpty: Bool = false) async -> String {
 ⋮----
-let uri = await rec.stop()
+let pipeline = metalPipeline
+⋮----
+let stop = Task {
+let uri = discardIfEmpty ? await rec.stopOrDiscardIfEmpty() : await rec.stop()
+// A `startRecording` that overlapped the drain may have replaced both.
+⋮----
+let uri = await stop.value
 let destination = await rec.photosDestination
 ⋮----
 // Optional Photos publish — runs after Recording.stop so it does not
@@ -706,8 +750,6 @@ let url = URL(fileURLWithPath: uri)
 // Non-fatal: file is safe at outputURL. Log richly + surface
 // to the public errorStream so the caller can react.
 ⋮----
-func publishRecordingStateFromHook(_ s: RecordingState) {
-⋮----
 func onEncodedBufferReady(_ buffer: CVPixelBuffer, pts: CMTime) async {
 ⋮----
 // MARK: - Internal helpers (accessible via @testable import)
@@ -720,7 +762,8 @@ func setGate(_ open: Bool) {
 ///
 /// Bounds the drain window to FRAME_LATENCY_BUDGET_MS (ADR-09).
 /// No-op if no buffer has been committed yet this session.
-func drainSubmittedFrame() async {
+/// Synchronous so that a pipeline swap that drains first cannot be interleaved.
+func drainSubmittedFrame() {
 ⋮----
 /// Internal accessor for gate state — used by Stage02Tests.
 var isGateOpen: Bool {
@@ -1001,14 +1044,21 @@ private static func supportedFpsDescription(_ formatsAtSize: [AVCaptureDevice.Fo
 var seen: Set<String> = []
 let unique =
 ⋮----
-func reconfigureSize(_ size: Size) async throws {
+private func formatForReconfigure(
 ⋮----
-let currentInput = self.avSession.inputs
+let currentInput = avSession.inputs.compactMap { $0 as? AVCaptureDeviceInput }.first
 ⋮----
 let formatsAtSize = dev.formats.filter { fmt in
 let subType = CMFormatDescriptionGetMediaSubType(fmt.formatDescription)
 ⋮----
-let fpsCapable = formatsAtSize.filter { Self.formatSupportsFps($0, self.lockedFps) }
+let fpsCapable = formatsAtSize.filter { Self.formatSupportsFps($0, lockedFps) }
+⋮----
+func validateReconfigure(to size: Size) async throws {
+⋮----
+func reconfigureSize(_ size: Size) async throws {
+⋮----
+let dev: AVCaptureDevice
+let match: AVCaptureDevice.Format
 ⋮----
 private static func interruptionReasonName(_ raw: Int) -> String {
 ⋮----
@@ -1712,7 +1762,7 @@ private let trackerLanczos: MPSImageLanczosScale
 ⋮----
 private let trackerNeedsResize: Bool
 ⋮----
-private var frameNumber: UInt64 = 0
+private(set) var frameNumber: UInt64
 ⋮----
 private static let gpuProfilingEnabled = false
 private static let gpuProfileWindow = 120
@@ -2224,6 +2274,8 @@ let truncErr = CameraError(
 ⋮----
 let writerErr = await writer.writerError
 let failErr = CameraError(
+⋮----
+func stopOrDiscardIfEmpty() async -> String {
 ⋮----
 func observeCurrentStateForTest() {
 ```

@@ -196,7 +196,7 @@ struct CaptureNaturalPictureTests {
 /// still-capture-return-buffer: engine-level device coverage for the in-memory
 /// buffer entry point and the unchanged file entry point (device only —
 /// serialized to avoid camera contention).
-@Suite("CaptureNaturalPictureBufferDeviceTests", .serialized)
+@Suite("CaptureNaturalPictureBufferDeviceTests", .serialized, .usesCamera)
 struct CaptureNaturalPictureBufferDeviceTests {
 
     /// `captureNaturalPictureBuffer()` returns a leased BGRA8 buffer sized to the

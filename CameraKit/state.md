@@ -1,3 +1,34 @@
+# state.md — Pipeline rebuild state (2026-12-28)
+
+- **Grade survives a rebuild.** `setCropRegion`, `setCropEnabled` and `setResolution`
+  replace the `MetalPipeline`. The replacement used to start at the identity grade
+  until the next `setProcessingParams`. All three construction sites now go through
+  `CameraEngine.makePipeline`, which applies the current `ProcessingParameters`.
+- **`Frame.index` survives a rebuild.** It used to restart at 0. The next number lives in
+  an engine field, so it also survives overlapping `setResolution` calls.
+- **A failed `setResolution` leaves a working engine.** A size that cannot run at the
+  locked frame rate is rejected before anything changes. If the device refuses the
+  change later, the previous pipeline and size go back into service.
+- **Long finalizes are safe against a reopen.** A close, a crop change or a recovery
+  that was suspended while a file finalized no longer acts on a session opened
+  meanwhile, and recovery does not reopen an engine the user closed.
+- **A rebuild ends an active recording cleanly.** The recording used to lose its feed
+  with no signal, and its MP4 was left open. `setCropRegion`, `setCropEnabled`,
+  `setResolution`, `close` and the recovery teardown now finalize the file first. The
+  app sees `.finalizing` then `.idle(lastUri:)` on `recordingStateStream()`, always in
+  that order. Each state used to be forwarded in its own `Task`, so two could swap.
+- **A change during `startRecording`** makes it throw
+  `RecordingError.cancelledByReconfiguration` (`cancelledByPause` for a backgrounding).
+  `stopRecording()` throws the same error after a change has ended the recording.
+- Tests: `PipelineRebuildStateTests` and `RecordingReconfigureStopTests` run on an engine
+  with an installed pipeline and never open the camera. `PipelineRebuildStateDeviceTests`
+  and `RecordingReconfigureStopDeviceTests` open it.
+- **Suites that open the camera carry the `.usesCamera` trait** (`CameraLock.swift`),
+  which lets one of them run at a time. `ios_example_app` shows a plain black view
+  instead of `CameraView` while it hosts unit tests, so it does not take the camera.
+
+---
+
 # state.md — Flutter monorepo restructure (2026-05-20)
 
 Repo restructured for two-personality (Swift SPM + Flutter plugin) shipping.

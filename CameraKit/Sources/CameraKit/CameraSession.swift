@@ -479,50 +479,68 @@ final class CameraSession: @unchecked Sendable {
         return unique.isEmpty ? "none" : unique.joined(separator: ", ")
     }
 
+    /// The input device and the format `reconfigureSize(size)` would select on it.
+    ///
+    /// Changes nothing. Caller must dispatch onto `sessionQueue` (ADR-07).
+    ///
+    /// Matches on (FullRange 420f, exact dimensions), preferring a non-HDR format that
+    /// supports the currently-locked frame rate. FullRange-only mirrors the initial
+    /// open() filter (state.md Decision §63) so resolution changes can't accidentally
+    /// land on a VideoRange format. A size that can't do the locked fps is a conflict
+    /// (configurable-frame-rate).
+    private func formatForReconfigure(
+        to size: Size
+    ) throws -> (device: AVCaptureDevice, format: AVCaptureDevice.Format) {
+        let currentInput = avSession.inputs.compactMap { $0 as? AVCaptureDeviceInput }.first
+        guard let dev = currentInput?.device else { throw EngineError.noBackCamera }
+        let formatsAtSize = dev.formats.filter { fmt in
+            let subType = CMFormatDescriptionGetMediaSubType(fmt.formatDescription)
+            guard subType == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange else {
+                return false
+            }
+            let d = CMVideoFormatDescriptionGetDimensions(fmt.formatDescription)
+            return Int(d.width) == size.width && Int(d.height) == size.height
+        }
+        guard !formatsAtSize.isEmpty else {
+            throw EngineError.noSupportedFormat(
+                reason: "no format matching \(size.width)x\(size.height)")
+        }
+        let fpsCapable = formatsAtSize.filter { Self.formatSupportsFps($0, lockedFps) }
+        guard
+            let match = fpsCapable.first(where: { !$0.isVideoHDRSupported }) ?? fpsCapable.first
+        else {
+            throw EngineError.settingsConflict(
+                reason:
+                    "frame rate \(lockedFps) fps is not supported at "
+                    + "\(size.width)x\(size.height); supported: "
+                    + Self.supportedFpsDescription(formatsAtSize))
+        }
+        return (dev, match)
+    }
+
+    /// Throws what `reconfigureSize(size)` would throw for an unusable `size`.
+    ///
+    /// Changes nothing, so a caller can check before it stops a running session.
+    func validateReconfigure(to size: Size) async throws {
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            sessionQueue.async {
+                cont.resume(with: Result { _ = try self.formatForReconfigure(to: size) })
+            }
+        }
+    }
+
     func reconfigureSize(_ size: Size) async throws {
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
             sessionQueue.async {
                 self.avSession.beginConfiguration()
                 defer { self.avSession.commitConfiguration() }
 
-                let currentInput = self.avSession.inputs
-                    .compactMap { $0 as? AVCaptureDeviceInput }
-                    .first
-                guard let dev = currentInput?.device else {
-                    cont.resume(throwing: EngineError.noBackCamera)
-                    return
-                }
-                // Match on (FullRange pixel format, exact dimensions). FullRange-only
-                // mirrors the initial open() filter (state.md Decision §63) so resolution
-                // changes can't accidentally land on a VideoRange format.
-                // Match on (FullRange 420f, exact dimensions), preferring a non-HDR
-                // format that supports the currently-locked frame rate; a size that
-                // can't do the locked fps is a conflict (configurable-frame-rate).
-                let formatsAtSize = dev.formats.filter { fmt in
-                    let subType = CMFormatDescriptionGetMediaSubType(fmt.formatDescription)
-                    guard subType == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange else {
-                        return false
-                    }
-                    let d = CMVideoFormatDescriptionGetDimensions(fmt.formatDescription)
-                    return Int(d.width) == size.width && Int(d.height) == size.height
-                }
-                guard !formatsAtSize.isEmpty else {
-                    cont.resume(
-                        throwing: EngineError.noSupportedFormat(
-                            reason: "no format matching \(size.width)x\(size.height)"))
-                    return
-                }
-                let fpsCapable = formatsAtSize.filter { Self.formatSupportsFps($0, self.lockedFps) }
-                guard
-                    let match = fpsCapable.first(where: { !$0.isVideoHDRSupported })
-                        ?? fpsCapable.first
-                else {
-                    cont.resume(
-                        throwing: EngineError.settingsConflict(
-                            reason:
-                                "frame rate \(self.lockedFps) fps is not supported at "
-                                + "\(size.width)x\(size.height); supported: "
-                                + Self.supportedFpsDescription(formatsAtSize)))
+                let dev: AVCaptureDevice
+                let match: AVCaptureDevice.Format
+                do {
+                    (dev, match) = try self.formatForReconfigure(to: size)
+                } catch {
+                    cont.resume(throwing: error)
                     return
                 }
                 do {

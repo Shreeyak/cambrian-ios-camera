@@ -25,6 +25,9 @@ Dart plugin at `v2.0.x` / `v2.1.0`.)
 > `8400f25`). Coming from **≤ v1.2.0**? You'll also need `StreamId.processed →
 > .primary` and to stop using `StreamId.natural`.
 
+> [!NOTE]
+> **Upgrading past `v2.2.0`?** See "Changes after v2.2.0" at the end.
+
 ---
 
 ## 1. Update the dependency
@@ -203,3 +206,34 @@ None of these are required to migrate, but they arrived in this window:
   compensated for its 180° source rotation — so the natural still matches the
   preview exactly. If you previously worked around an orientation mismatch on the
   still, remove that workaround.
+
+---
+
+## 5. Changes after v2.2.0
+
+These land in the first release after `v2.2.0`.
+
+- **Source-breaking: new case `RecordingError.cancelledByReconfiguration`.** A
+  `switch` over `RecordingError` without a `default` no longer compiles until it
+  handles this case.
+- **A crop or resolution change ends an active recording cleanly.** `setCropRegion`,
+  `setCenterCrop`, `setCropEnabled` and `setResolution` finalize the MP4 before they
+  make the change. `close()` and the engine's own fault recovery do the same.
+  Previously the recording stopped receiving frames with no signal. The finished file
+  arrives as `.idle(lastUri:)` on `recordingStateStream()`.
+- **`recordingStateStream()` always delivers its states in order.** Previously `.idle`
+  could occasionally arrive before `.finalizing`.
+- **`stopRecording()` after such a change** throws
+  `EngineError.recording(.cancelledByReconfiguration)`, not a URI. Take the file from
+  `recordingStateStream()`. After `close()` it throws `EngineError.notOpen`. In Dart
+  the first error arrives as `CameraErrorCode.unknownError`, as every recording error
+  does.
+- **`startRecording()` during such a change** throws
+  `EngineError.recording(.cancelledByReconfiguration)`, or `.cancelledByPause` if the
+  app was backgrounded.
+- **`setResolution` rejects a size that cannot run at the locked frame rate** before it
+  changes anything. Previously it threw after the session had stopped, and the engine
+  delivered no frames until a later `setResolution` succeeded or it was reopened.
+- **The colour grade and `Frame.index` continue across a crop or resolution change.**
+  Previously the grade reset until the next `setProcessingParams`, and the index
+  restarted at 0.

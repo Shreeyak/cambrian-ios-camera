@@ -138,7 +138,7 @@ struct CameraCropConfigTests {
 /// (the live pipeline crop, not the `currentCropRegion` mirror) — so the
 /// assertions are non-tautological. Actual cropped-pixel *delivery* still relies
 /// on app HITL; this suite verifies the applied geometry, not frame contents.
-@Suite("CameraCropConfigDeviceTests", .serialized)
+@Suite("CameraCropConfigDeviceTests", .serialized, .usesCamera)
 struct CameraCropConfigDeviceTests {
 
     /// An unsupported requested resolution is rejected at open with

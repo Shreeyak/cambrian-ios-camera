@@ -161,7 +161,7 @@ extension CameraEngine {
                 lifecycleTestHook?.actions.append("finalize")
                 guard generation == reconcileGeneration else { return }
             }
-            await drainSubmittedFrame()
+            drainSubmittedFrame()
             lifecycleTestHook?.actions.append("drain")
             guard generation == reconcileGeneration else { return }
             reconciledSessionRunning = false

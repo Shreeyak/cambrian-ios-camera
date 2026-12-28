@@ -110,6 +110,38 @@ A recording is finalized when you forward ``AppLifecyclePhase`` `.background`
 (<doc:03-lifecycle>). Forward lifecycle natively (not over an async hop) so a
 backgrounding cannot outrun the finalize and truncate the file.
 
+## Changing crop or resolution while recording
+
+``CameraEngine/setCropRegion(_:)``,
+``CameraEngine/setCenterCrop(width:height:offsetX:offsetY:)``,
+``CameraEngine/setCropEnabled(_:)`` and ``CameraEngine/setResolution(size:)`` replace the
+pipeline that feeds a recording, so they end an active one.
+``CameraEngine/close()`` does too, and so does the engine when it tears the camera down
+to recover from a fault. An invalid crop, a size missing from
+``SessionCapabilities/supportedSizes``, or a size that cannot run at the locked frame
+rate throws and leaves the recording running.
+
+The engine finalizes the file first and then makes the change, so the call can take up
+to a few seconds longer. With ``RecordingOptions/photosDestination`` set to
+``PhotosDestination/copy`` or ``PhotosDestination/move``, it also waits for the file to
+be saved to Photos.
+
+The stop arrives on ``CameraEngine/recordingStateStream()``, as it does for a
+backgrounding: ``RecordingState/finalizing``, then ``RecordingState/idle(lastUri:)``
+with the finished file. `lastUri` is `nil` if no frame had been recorded. After a
+successful ``PhotosDestination/move``, the file at `lastUri` is gone, because Photos
+owns it. Take the URI from this stream: once a change or a recovery has ended the
+recording, ``CameraEngine/stopRecording()`` throws ``EngineError`` (`recording`)
+carrying ``RecordingError/cancelledByReconfiguration``.
+
+To record again, call ``CameraEngine/startRecording(options:)``. The new MP4's frame
+size is the capture resolution, ``SessionCapabilities/activeCaptureResolution``, even
+when a crop is active.
+
+If the change lands while ``CameraEngine/startRecording(options:)`` is still starting,
+that call throws ``EngineError`` (`recording`) carrying
+``RecordingError/cancelledByReconfiguration``.
+
 ## Reference integration
 
 `ios_example_app/ios_example_app/UI/RecordingViewModel.swift` drives

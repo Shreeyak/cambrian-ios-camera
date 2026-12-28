@@ -1,4 +1,5 @@
 import Atomics
+import Metal
 
 // Test-only seams for `CameraEngine`, kept in one DEBUG-gated extension so the
 // scaffolding never ships in Release. Same-module extension: reaches the engine's
@@ -67,6 +68,47 @@ extension CameraEngine {
         // pure state-machine tests pass/fail per-device. The revocation test
         // overrides this with `_setPermissionStatusForTest(.denied)` afterwards.
         permissionStatusProvider = { .authorized }
+    }
+
+    /// Test-only: give a camera-less engine a real pipeline and an unconfigured session.
+    ///
+    /// With no capture device, `CameraSession`'s device calls are no-ops, so
+    /// `setCropRegion`, `setCropEnabled`, `startRecording`, `stopRecording` and
+    /// `close` run their real code paths in a hosted test. `setResolution` runs up
+    /// to the device reconfigure, which throws. A second call stands in for a reopen.
+    func _installPipelineForTest(captureSize: Size) throws {
+        guard let device = MTLCreateSystemDefaultDevice() else {
+            throw MetalError.unsupportedFormat
+        }
+        let pipeline = try MetalPipeline(
+            device: device,
+            captureSize: captureSize,
+            gate: submissionGate,
+            consumers: consumers,
+            engineSessionToken: sessionToken,
+            deviceSnapshot: Mailbox<DeviceStateSnapshot>())
+        metalPipeline = pipeline
+        _metalPipeline.store(pipeline)
+        cameraSession = CameraSession()
+    }
+
+    /// Test-only: the teardown half of a recovery reopen, without the reopen.
+    ///
+    /// The reopen half would start the real camera.
+    func _teardownForRecoveryForTest() async {
+        await teardown(preserveConsumers: true)
+    }
+
+    /// Test-only: calls waiting for another call's recording drain to finish.
+    ///
+    /// Counts from the moment the lifecycle test hook is installed.
+    var _recordingStopWaitersForTest: Int { lifecycleTestHook?.recordingStopWaiters ?? 0 }
+
+    /// Test-only: replace the Photos publish that follows a finished recording.
+    func _setRecordingPublisherForTest(
+        _ publish: @escaping @Sendable (URL, PhotosDestination) async throws -> Void
+    ) {
+        recordingPublisher = publish
     }
 
     /// Test-only: read the state machine's current `SessionState` (stateStream only yields on publish).

@@ -545,7 +545,7 @@ private func sameIOSurface(_ buffer: CVPixelBuffer, _ texture: MTLTexture) -> Bo
 /// IOSurface-backed YUV biplanar (420f full-range) sample buffer whose planes
 /// are filled with a uniform `(y, cb, cr)` byte triple — so the whole image is
 /// one known color after Pass-1's YCbCr→RGB conversion.
-private func makeSolidYUVSampleBufferForRgba8Tests(
+func makeSolidYUVSampleBufferForRgba8Tests(
     width: Int, height: Int, y: UInt8, cb: UInt8, cr: UInt8
 ) throws -> CMSampleBuffer {
     var pixelBuffer: CVPixelBuffer?
