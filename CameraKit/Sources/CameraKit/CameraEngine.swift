@@ -1068,8 +1068,9 @@ public actor CameraEngine {
     /// `setCropRegion`).
     ///
     /// An active recording is finalized first and reported on
-    /// `recordingStateStream()`, as `setCropRegion(_:)` describes. An unsupported
-    /// `size` throws without ending the recording.
+    /// `recordingStateStream()`, as `setCropRegion(_:)` describes. A `size` the device
+    /// does not offer throws without ending the recording; one that cannot run at the
+    /// locked frame rate throws after the recording has ended.
     ///
     /// - Throws: `EngineError.notOpen` if not yet open;
     ///   `EngineError.settingsConflict` if `size` is not a supported format;

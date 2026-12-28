@@ -116,8 +116,10 @@ An MP4 has one frame size, so ``CameraEngine/setCropRegion(_:)``,
 ``CameraEngine/setCenterCrop(width:height:offsetX:offsetY:)``,
 ``CameraEngine/setCropEnabled(_:)`` and ``CameraEngine/setResolution(size:)`` end an
 active recording. ``CameraEngine/close()`` does too. The engine finalizes the file
-first and then makes the change, so the call can take up to a few seconds longer. A
-request the engine rejects leaves the recording running.
+first and then makes the change, so the call can take up to a few seconds longer. An
+invalid crop, or a size missing from ``SessionCapabilities/supportedSizes``, throws and
+leaves the recording running. A supported size that cannot run at the locked frame rate
+throws after the recording has ended.
 
 The stop arrives on ``CameraEngine/recordingStateStream()``, as it does for a
 backgrounding: ``RecordingState/finalizing``, then ``RecordingState/idle(lastUri:)``
