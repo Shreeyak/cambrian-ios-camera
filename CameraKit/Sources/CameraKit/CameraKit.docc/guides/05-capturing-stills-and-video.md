@@ -110,6 +110,26 @@ A recording is finalized when you forward ``AppLifecyclePhase`` `.background`
 (<doc:03-lifecycle>). Forward lifecycle natively (not over an async hop) so a
 backgrounding cannot outrun the finalize and truncate the file.
 
+## Changing crop or resolution while recording
+
+An MP4 has one frame size, so ``CameraEngine/setCropRegion(_:)``,
+``CameraEngine/setCenterCrop(width:height:offsetX:offsetY:)``,
+``CameraEngine/setCropEnabled(_:)`` and ``CameraEngine/setResolution(size:)`` end an
+active recording. ``CameraEngine/close()`` does too. The engine finalizes the file
+first and then makes the change, so the call can take up to a few seconds longer. A
+request the engine rejects leaves the recording running.
+
+The stop arrives on ``CameraEngine/recordingStateStream()``, as it does for a
+backgrounding: ``RecordingState/finalizing``, then ``RecordingState/idle(lastUri:)``
+with the finished file. `lastUri` is `nil` if no frame had been recorded. Take the
+file from there, because ``CameraEngine/stopRecording()`` throws ``EngineError``
+(`notOpen`) once the recording has ended. To continue recording at the new size, call
+``CameraEngine/startRecording(options:)`` again.
+
+If the change lands while ``CameraEngine/startRecording(options:)`` is still starting,
+that call throws ``EngineError`` (`recording`) carrying
+``RecordingError/cancelledByReconfiguration``.
+
 ## Reference integration
 
 `ios_example_app/ios_example_app/UI/RecordingViewModel.swift` drives

@@ -194,4 +194,6 @@ docs/superpowers/specs/2026-05-15-post-stage-12-hardening-design.md.
 
 2026-12-28 [rebuild-state] claude — Every `MetalPipeline` is constructed through `CameraEngine.makePipeline`, which writes `currentProcessing` into the new pipeline's uniforms; `setResolution` and the crop rebuild also carry the frame number over, because `Frame.index` is documented as monotonic within a session.
 
+2026-12-28 [recording-stop] claude — A crop change, a resolution change or a teardown finalizes the active recording before it touches the pipeline (owner's decision). It is reported as backgrounding is, by `.finalizing` then `.idle(lastUri:)` on `recordingStateStream()`; that stream carries no reason, so none was added. `finalizeActiveRecording` is single-flight. A recording with no frames is discarded, because finishing an empty `AVAssetWriter` raises a fatal error.
+
 <!-- new entries go above this line; keep the stage header last -->

@@ -71,6 +71,9 @@ resolution (<doc:11-capture-format>). The active value is reported as
 > keeping the locked frame rate; the frame rate itself is fixed for the session
 > and can only change by reopening (<doc:11-capture-format>).
 
+> Important: changing the resolution or the crop ends an active recording, after
+> finalizing its file. See <doc:05-capturing-stills-and-video>.
+
 ## Region-of-interest crop
 
 Crop is a **true 1:1 crop** — the output resolution becomes the crop size (no

@@ -5,8 +5,15 @@
   until the next `setProcessingParams`. All three construction sites now go through
   `CameraEngine.makePipeline`, which applies the current `ProcessingParameters`.
 - **`Frame.index` survives a rebuild.** It used to restart at 0.
-- Tests: `PipelineRebuildStateTests` (rendered pixels, no camera) and
-  `PipelineRebuildStateDeviceTests` (live camera).
+- **A rebuild ends an active recording cleanly.** The recording used to lose its feed
+  with no signal, and its MP4 was left open. `setCropRegion`, `setCropEnabled`,
+  `setResolution`, `close` and the recovery teardown now finalize the file first. The
+  app sees `.finalizing` then `.idle(lastUri:)` on `recordingStateStream()`.
+- **A change during `startRecording`** makes it throw
+  `RecordingError.cancelledByReconfiguration` (`cancelledByPause` for a backgrounding).
+- Tests: `PipelineRebuildStateTests` and `RecordingReconfigureStopTests` (no camera);
+  `PipelineRebuildStateDeviceTests` and `RecordingReconfigureStopDeviceTests` (live
+  camera).
 
 ---
 

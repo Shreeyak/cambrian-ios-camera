@@ -486,7 +486,9 @@ var g = p
 ⋮----
 public func setResolution(size: Size) async throws {
 ⋮----
-let nextFrameNumber = metalPipeline.map(settledFrameNumber(of:)) ?? 0
+let outgoing = metalPipeline
+⋮----
+let nextFrameNumber = outgoing.map(settledFrameNumber(of:)) ?? 0
 ⋮----
 let pipeline = try makePipeline(captureSize: size, firstFrameNumber: nextFrameNumber)
 ⋮----
@@ -508,17 +510,17 @@ private func validateCropRegion(_ rect: Rect, captureSize: Size) throws {
 ⋮----
 public func setCropRegion(_ rect: Rect) async throws {
 ⋮----
-let captureSize = pipeline.captureSize
-⋮----
 public func setCenterCrop(
 ⋮----
 let rect = Self.centerCropRect(
 ⋮----
 public func setCropEnabled(_ enabled: Bool) async throws {
 ⋮----
+let captureSize = pipeline.captureSize
+⋮----
 let rect = configuredCrop ?? Self.centeredDefaultCrop(in: captureSize)
 ⋮----
-private func rebuildPipelineForCrop(
+private func rebuildPipelineForCrop(_ rect: Rect?) async throws {
 ⋮----
 let nextFrameNumber = settledFrameNumber(of: pipeline)
 ⋮----
@@ -676,6 +678,8 @@ public func captureNaturalPicture(
 let snap = await session.device?.lastSnapshot
 ⋮----
 var recording: Recording?
+⋮----
+private var recordingStop: Task<String, Never>?
 private nonisolated let recordingContinuationBox =
 ⋮----
 private let cachedRecordingStream = Mailbox<AsyncStream<RecordingState>>()
@@ -694,7 +698,9 @@ let hooks = Recording.Hooks(
 ⋮----
 let rec = Recording(clock: clock, hooks: hooks, writerFactory: assetWriterFactory)
 ⋮----
-let start = try await rec.start(options: options, captureSize: pipeline.captureSize)
+let start: RecordingStart
+⋮----
+private func endRecording(before change: String) async {
 ⋮----
 public func stopRecording() async throws -> String {
 ⋮----
@@ -704,9 +710,15 @@ let uri = await finalizeActiveRecording()
 ⋮----
 let stopDurationMs = clock.nowMs() - stopStartMs
 ⋮----
-func finalizeActiveRecording() async -> String {
+func finalizeActiveRecording(discardIfEmpty: Bool = false) async -> String {
 ⋮----
-let uri = await rec.stop()
+let pipeline = metalPipeline
+⋮----
+let stop = Task {
+let uri = discardIfEmpty ? await rec.stopOrDiscardIfEmpty() : await rec.stop()
+// A `startRecording` that overlapped the drain may have replaced both.
+⋮----
+let uri = await stop.value
 let destination = await rec.photosDestination
 ⋮----
 // Optional Photos publish — runs after Recording.stop so it does not
@@ -2238,6 +2250,8 @@ let truncErr = CameraError(
 ⋮----
 let writerErr = await writer.writerError
 let failErr = CameraError(
+⋮----
+func stopOrDiscardIfEmpty() async -> String {
 ⋮----
 func observeCurrentStateForTest() {
 ```

@@ -39,7 +39,9 @@ private func preservingPersistedProcessing(
 /// Opens the live camera, retrying when another suite holds it.
 ///
 /// Swift Testing runs suites in parallel and only one capture session can own the
-/// camera, so a first-frame timeout here means contention, not a defect.
+/// camera, so a first-frame timeout here means contention, not a defect. An
+/// interruption event from the timed-out session can arrive after `open` closed the
+/// engine and mark it open again, so the retry closes it first.
 func openLiveCameraForTest(
     _ engine: CameraEngine, configuration: OpenConfiguration = OpenConfiguration()
 ) async throws -> SessionCapabilities {
@@ -48,6 +50,9 @@ func openLiveCameraForTest(
             return try await engine.open(configuration: configuration)
         } catch EngineError.sessionLifecycleTimeout {
             try await Task.sleep(for: .seconds(1))
+            await engine.close()
+        } catch EngineError.alreadyOpen {
+            await engine.close()
         }
     }
     return try await engine.open(configuration: configuration)

@@ -264,6 +264,24 @@ public actor Recording {
         hooks.publishState(state)
         return url
     }
+
+    /// `stop()`, except that a recording with no frames is discarded.
+    ///
+    /// `AVAssetWriter` fails when it finishes without a session, and `stop()` reports
+    /// that as a fatal error, which ends every consumer lane. A crop or resolution
+    /// change must not do that, so an empty recording is cancelled instead: no file,
+    /// `.idle(lastUri: nil)`, and an empty return value.
+    func stopOrDiscardIfEmpty() async -> String {
+        guard case .recording = state, startPTS == nil, let writer else {
+            return await stop()
+        }
+        state = .finalizing
+        hooks.publishState(state)
+        await writer.cancelWriting()
+        state = .idle(lastUri: nil)
+        hooks.publishState(state)
+        return ""
+    }
 }
 
 // MARK: - Test seams (internal — accessed via @testable import)
