@@ -196,4 +196,6 @@ docs/superpowers/specs/2026-05-15-post-stage-12-hardening-design.md.
 
 2026-12-28 [recording-stop] claude — A crop change, a resolution change or a teardown finalizes the active recording before it touches the pipeline (owner's decision). It is reported as backgrounding is, by `.finalizing` then `.idle(lastUri:)` on `recordingStateStream()`; that stream carries no reason, so none was added. `finalizeActiveRecording` is single-flight. A recording with no frames is discarded, because finishing an empty `AVAssetWriter` raises a fatal error.
 
+2026-12-28 [rebuild-identity] claude — Work that suspends in `endRecording` compares `cameraSession` by identity afterwards, because the Photos publish can outlast a close and a reopen. `teardown` clears `cameraSession` before its own awaits for the same reason. `stopRecording()` names an ended recording's cause from an engine flag (`recordingEndedByChange`), since the recording itself is already gone.
+
 <!-- new entries go above this line; keep the stage header last -->

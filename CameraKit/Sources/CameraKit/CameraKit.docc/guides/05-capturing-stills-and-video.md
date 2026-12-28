@@ -112,21 +112,31 @@ backgrounding cannot outrun the finalize and truncate the file.
 
 ## Changing crop or resolution while recording
 
-An MP4 has one frame size, so ``CameraEngine/setCropRegion(_:)``,
+``CameraEngine/setCropRegion(_:)``,
 ``CameraEngine/setCenterCrop(width:height:offsetX:offsetY:)``,
-``CameraEngine/setCropEnabled(_:)`` and ``CameraEngine/setResolution(size:)`` end an
-active recording. ``CameraEngine/close()`` does too. The engine finalizes the file
-first and then makes the change, so the call can take up to a few seconds longer. An
-invalid crop, or a size missing from ``SessionCapabilities/supportedSizes``, throws and
-leaves the recording running. A supported size that cannot run at the locked frame rate
-throws after the recording has ended.
+``CameraEngine/setCropEnabled(_:)`` and ``CameraEngine/setResolution(size:)`` replace the
+pipeline that feeds a recording, so they end an active one.
+``CameraEngine/close()`` does too, and so does the engine when it tears the camera down
+to recover from a fault. An invalid crop, a size missing from
+``SessionCapabilities/supportedSizes``, or a size that cannot run at the locked frame
+rate throws and leaves the recording running.
+
+The engine finalizes the file first and then makes the change, so the call can take up
+to a few seconds longer. With ``RecordingOptions/photosDestination`` set to
+``PhotosDestination/copy`` or ``PhotosDestination/move``, it also waits for the file to
+be saved to Photos.
 
 The stop arrives on ``CameraEngine/recordingStateStream()``, as it does for a
 backgrounding: ``RecordingState/finalizing``, then ``RecordingState/idle(lastUri:)``
-with the finished file. `lastUri` is `nil` if no frame had been recorded. Take the
-file from there, because ``CameraEngine/stopRecording()`` throws ``EngineError``
-(`notOpen`) once the recording has ended. To continue recording at the new size, call
-``CameraEngine/startRecording(options:)`` again.
+with the finished file. `lastUri` is `nil` if no frame had been recorded. After a
+successful ``PhotosDestination/move``, the file at `lastUri` is gone, because Photos
+owns it. Take the URI from this stream: once a change or a recovery has ended the
+recording, ``CameraEngine/stopRecording()`` throws ``EngineError`` (`recording`)
+carrying ``RecordingError/cancelledByReconfiguration``.
+
+To record again, call ``CameraEngine/startRecording(options:)``. The new MP4's frame
+size is the capture resolution, ``SessionCapabilities/activeCaptureResolution``, even
+when a crop is active.
 
 If the change lands while ``CameraEngine/startRecording(options:)`` is still starting,
 that call throws ``EngineError`` (`recording`) carrying

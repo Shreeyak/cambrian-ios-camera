@@ -10,10 +10,10 @@ struct OpenConfiguration
 
 Startup arguments for CameraEngine.open(configuration:).
 
-### init(cameraId:captureResolution:targetFps:cropRegion:cropEnabled:initialSettings:trackerHeight:captureOrientationAngleDeg:)
+### init(cameraId:captureResolution:targetFps:cropRegion:cropEnabled:initialSettings:trackerHeight:captureOrientationAngleDeg:photoQualityPrioritization:)
 
 ```swift
-init(cameraId: String? = nil, captureResolution: Size? = nil, targetFps: Int? = nil, cropRegion: Rect? = nil, cropEnabled: Bool = false, initialSettings: CameraSettings? = nil, trackerHeight: Int? = nil, captureOrientationAngleDeg: CGFloat = 0)
+init(cameraId: String? = nil, captureResolution: Size? = nil, targetFps: Int? = nil, cropRegion: Rect? = nil, cropEnabled: Bool = false, initialSettings: CameraSettings? = nil, trackerHeight: Int? = nil, captureOrientationAngleDeg: CGFloat = 0, photoQualityPrioritization: PhotoQualityPrioritization = .balanced)
 ```
 
 ### cameraId
@@ -58,6 +58,14 @@ var initialSettings: CameraSettings?
 
 Hardware settings to apply during session setup, before the first frame is delivered. Folds the Pigeon contract's `open(cameraId, settings)` shape into CameraKit's structural `OpenConfiguration` so the requested settings are live from frame one (no defaults-then-snap flicker). Applied via the same `updateSettings` merge+coupling+commit path after `setupSession` returns and before the first `startRunning`.
 
+### photoQualityPrioritization
+
+```swift
+var photoQualityPrioritization: PhotoQualityPrioritization
+```
+
+ISP still-photo quality/latency trade-off for `captureNaturalPicture` / `captureNaturalPictureBuffer` (the `AVCapturePhotoOutput` one-shot). Defaults to `.balanced` (unchanged behavior). `.quality` spends the full ISP still-processing budget (better deblur/fusion) at higher capture latency — worthwhile for a stationary subject captured on dwell (e.g. a microscope stage). `captureImage` reads the latest processed frame and is unaffected. See `PhotoQualityPrioritization`.
+
 ### targetFps
 
 ```swift
@@ -82,10 +90,10 @@ Target height (px) of the downsampled `tracker` lane. The tracker width is deriv
 struct SessionCapabilities
 ```
 
-### init(supportedSizes:supportedFrameRates:activeFrameRate:previewTextureId:activeCaptureResolution:activeCropRegion:streamPixelFormat:isoRange:exposureDurationRangeNs:focusRange:zoomRange:evCompensationRange:trackerResolution:)
+### init(supportedSizes:supportedFrameRates:activeFrameRate:activeCaptureResolution:activeCropRegion:streamPixelFormat:isoRange:exposureDurationRangeNs:focusRange:zoomRange:evCompensationRange:trackerResolution:)
 
 ```swift
-init(supportedSizes: [Size], supportedFrameRates: [FrameRateRange] = [], activeFrameRate: Int = 30, previewTextureId: Int, activeCaptureResolution: Size, activeCropRegion: Rect, streamPixelFormat: String, isoRange: ClosedRange<Float>, exposureDurationRangeNs: ClosedRange<Int64>, focusRange: ClosedRange<Double>, zoomRange: ClosedRange<Double>, evCompensationRange: ClosedRange<Float>, trackerResolution: Size)
+init(supportedSizes: [Size], supportedFrameRates: [FrameRateRange] = [], activeFrameRate: Int = 30, activeCaptureResolution: Size, activeCropRegion: Rect, streamPixelFormat: String, isoRange: ClosedRange<Float>, exposureDurationRangeNs: ClosedRange<Int64>, focusRange: ClosedRange<Double>, zoomRange: ClosedRange<Double>, evCompensationRange: ClosedRange<Float>, trackerResolution: Size)
 ```
 
 ### activeCaptureResolution
@@ -136,12 +144,6 @@ Lens-position range — always `0.0...1.0` on iOS. `AVCaptureDevice.lensPosition
 let isoRange: ClosedRange<Float>
 ```
 
-### previewTextureId
-
-```swift
-let previewTextureId: Int
-```
-
 ### streamPixelFormat
 
 ```swift
@@ -179,6 +181,40 @@ let zoomRange: ClosedRange<Double>
 ```
 
 `AVCaptureDevice.minAvailableVideoZoomFactor`... `maxAvailableVideoZoomFactor`. Returned for the active format.
+
+## PhotoQualityPrioritization
+
+*Enum*
+
+```swift
+enum PhotoQualityPrioritization
+```
+
+ISP still-photo quality/latency trade-off. Maps 1:1 to `AVCapturePhotoOutput.QualityPrioritization`. `.balanced` (default) keeps the native-camera behavior; `.quality` spends the full ISP still-processing budget (better deblur/fusion) at higher capture latency; `.speed` minimizes latency. Applies to the natural still capture (`captureNaturalPicture` / `captureNaturalPictureBuffer`); `captureImage` reads the latest processed frame and is unaffected.
+
+### init(rawValue:)
+
+```swift
+init?(rawValue: String)
+```
+
+### PhotoQualityPrioritization.balanced
+
+```swift
+case balanced
+```
+
+### PhotoQualityPrioritization.quality
+
+```swift
+case quality
+```
+
+### PhotoQualityPrioritization.speed
+
+```swift
+case speed
+```
 
 ## FrameRateRange
 
