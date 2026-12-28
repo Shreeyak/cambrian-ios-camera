@@ -233,7 +233,7 @@ These land in the first release after `v2.2.0`.
   app was backgrounded.
 - **`setResolution` rejects a size that cannot run at the locked frame rate** before it
   changes anything. Previously it threw after the session had stopped, and the engine
-  delivered no frames until it was reopened.
+  delivered no frames until a later `setResolution` succeeded or it was reopened.
 - **The colour grade and `Frame.index` continue across a crop or resolution change.**
   Previously the grade reset until the next `setProcessingParams`, and the index
   restarted at 0.

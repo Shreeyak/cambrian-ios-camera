@@ -1121,7 +1121,7 @@ public actor CameraEngine {
         if calibrationTask != nil { throw EngineError.calibrationInProgress }
 
         submissionGate.store(false, ordering: .sequentiallyConsistent)
-        await drainSubmittedFrame()
+        drainSubmittedFrame()
 
         // Cleared before the awaits below so that a `startRecording` arriving during
         // them throws `.notOpen` instead of attaching to the outgoing pipeline, which
@@ -1437,7 +1437,7 @@ public actor CameraEngine {
         // the gate when it returns.
         defer { setGate(currentPhase == .active) }
         submissionGate.store(false, ordering: .sequentiallyConsistent)
-        await drainSubmittedFrame()
+        drainSubmittedFrame()
 
         saveNextFrameNumber()
         let newPipeline = try makePipeline(
@@ -2601,7 +2601,8 @@ public actor CameraEngine {
     ///
     /// Bounds the drain window to FRAME_LATENCY_BUDGET_MS (ADR-09).
     /// No-op if no buffer has been committed yet this session.
-    func drainSubmittedFrame() async {
+    /// Synchronous so that a pipeline swap that drains first cannot be interleaved.
+    func drainSubmittedFrame() {
         metalPipeline?.drainLastBuffer()
     }
 

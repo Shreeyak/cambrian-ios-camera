@@ -762,7 +762,8 @@ func setGate(_ open: Bool) {
 ///
 /// Bounds the drain window to FRAME_LATENCY_BUDGET_MS (ADR-09).
 /// No-op if no buffer has been committed yet this session.
-func drainSubmittedFrame() async {
+/// Synchronous so that a pipeline swap that drains first cannot be interleaved.
+func drainSubmittedFrame() {
 ⋮----
 /// Internal accessor for gate state — used by Stage02Tests.
 var isGateOpen: Bool {
