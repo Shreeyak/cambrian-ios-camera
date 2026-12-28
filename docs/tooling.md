@@ -26,14 +26,13 @@ Build the app & launch it on the iPad       │ scripts/build-launch.sh
 Run the tests                               │ XcodeBuildMCP test_device,
                                            │   or scripts/test-summary.sh
 Wire a new test file into the Xcode target  │ scripts/sync-test-target.sh
-Read app logs off the iPad                  │ ipad-logs skill
-                                           │   (scripts/device-log-live.sh)
+Read app logs off the iPad                  │ ferry logs capture
 ```
 
 **Device-only on this machine.** No simulators (memory constraint — see
 CLAUDE.md §6). Every build/run/test/log tool targets a physical iPad first,
-then Mac "Designed for iPad", then errors. The device-targeting scripts
-(`build-launch.sh`, `device-log-live.sh`) auto-detect the connected paired iPad.
+then Mac "Designed for iPad", then errors. `build-launch.sh` auto-detects the
+connected paired iPad.
 
 ---
 
@@ -190,22 +189,18 @@ when it can't resolve `Bundle.module` or AVFoundation imports (`Illegal
 instruction: 4` on `CameraEngine.swift`). Reliable on leaf files only
 (`Constants.swift`, value types). For full-project LSP use the MCP tool.
 
-### `scripts/device-log-live.sh`
+### Device logs: `ferry`
 
-Backend for the `ipad-logs` skill — the only working device-log path since
-iOS 26.4 broke the classic routes. Polls `<Documents>/camerakit.log` off an
-auto-detected iPad every 4s via `devicectl device copy from` and mirrors new
-lines to `${TMPDIR}/camerakit-live.log`.
+`ferry logs capture` reads `<Documents>/camerakit.log` off the iPad (`.ferry.toml`
+names the file). The app must call `CameraKitLog.enableFileLogging()` at startup,
+which it does.
 
 ```bash
-scripts/device-log-live.sh         # start background polling (auto-detects iPad)
-scripts/device-log-live.sh tail    # follow the local mirror
-scripts/device-log-live.sh grep EXPR
-scripts/device-log-live.sh stop
+ferry logs capture pull --session last   # snapshot of the last app launch
+ferry logs capture start                 # background capture of a running app
+ferry logs capture grep <pattern>
+ferry logs capture stop
 ```
-
-Requires the app to call `CameraKitLog.enableFileLogging()` at startup (it
-does). Whenever the user asks for device logs, invoke the `ipad-logs` skill.
 
 ---
 
