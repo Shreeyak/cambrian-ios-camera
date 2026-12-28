@@ -221,6 +221,8 @@ These land in the first release after `v2.2.0`.
   make the change. `close()` and the engine's own fault recovery do the same.
   Previously the recording stopped receiving frames with no signal. The finished file
   arrives as `.idle(lastUri:)` on `recordingStateStream()`.
+- **`recordingStateStream()` always delivers its states in order.** Previously `.idle`
+  could occasionally arrive before `.finalizing`.
 - **`stopRecording()` after such a change** throws
   `EngineError.recording(.cancelledByReconfiguration)`, not a URI. Take the file from
   `recordingStateStream()`. After `close()` it throws `EngineError.notOpen`. In Dart

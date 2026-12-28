@@ -15,7 +15,8 @@
 - **A rebuild ends an active recording cleanly.** The recording used to lose its feed
   with no signal, and its MP4 was left open. `setCropRegion`, `setCropEnabled`,
   `setResolution`, `close` and the recovery teardown now finalize the file first. The
-  app sees `.finalizing` then `.idle(lastUri:)` on `recordingStateStream()`.
+  app sees `.finalizing` then `.idle(lastUri:)` on `recordingStateStream()`, always in
+  that order. Each state used to be forwarded in its own `Task`, so two could swap.
 - **A change during `startRecording`** makes it throw
   `RecordingError.cancelledByReconfiguration` (`cancelledByPause` for a backgrounding).
   `stopRecording()` throws the same error after a change has ended the recording.
@@ -23,8 +24,8 @@
   with an installed pipeline and never open the camera. `PipelineRebuildStateDeviceTests`
   and `RecordingReconfigureStopDeviceTests` open it.
 - **Suites that open the camera carry the `.usesCamera` trait** (`CameraLock.swift`),
-  which lets one of them run at a time. The host app's own `CameraView` also opens the
-  camera at launch and is outside this lock.
+  which lets one of them run at a time. `ios_example_app` shows a plain black view
+  instead of `CameraView` while it hosts unit tests, so it does not take the camera.
 
 ---
 

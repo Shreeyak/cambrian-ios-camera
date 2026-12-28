@@ -2396,7 +2396,9 @@ public actor CameraEngine {
         return stream
     }
 
-    private func publishRecordingState(_ s: RecordingState) {
+    // Nonisolated so that `Recording` can call it synchronously: a hop onto the engine
+    // through a Task per state would let two states change places.
+    nonisolated private func publishRecordingState(_ s: RecordingState) {
         recordingContinuationBox.withLock { $0?.yield(s) }
     }
 
@@ -2431,9 +2433,7 @@ public actor CameraEngine {
             }
         }
         let hooks = Recording.Hooks(
-            publishState: { [weak self] s in
-                Task { [weak self] in await self?.publishRecordingStateFromHook(s) }
-            },
+            publishState: { [weak self] s in self?.publishRecordingState(s) },
             emitError: { [weak self] err in
                 Task { [weak self] in await self?.publishErrorAsync(err) }
             }
@@ -2582,10 +2582,6 @@ public actor CameraEngine {
             }
         }
         return uri
-    }
-
-    func publishRecordingStateFromHook(_ s: RecordingState) {
-        publishRecordingState(s)
     }
 
     func onEncodedBufferReady(_ buffer: CVPixelBuffer, pts: CMTime) async {

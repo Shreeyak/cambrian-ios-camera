@@ -708,7 +708,7 @@ public func recordingStateStream() -> AsyncStream<RecordingState> {
 ⋮----
 let stream = AsyncStream<RecordingState>(
 ⋮----
-private func publishRecordingState(_ s: RecordingState) {
+nonisolated private func publishRecordingState(_ s: RecordingState) {
 ⋮----
 public func startRecording(options: RecordingOptions) async throws -> RecordingStart {
 ⋮----
@@ -749,8 +749,6 @@ let url = URL(fileURLWithPath: uri)
 ⋮----
 // Non-fatal: file is safe at outputURL. Log richly + surface
 // to the public errorStream so the caller can react.
-⋮----
-func publishRecordingStateFromHook(_ s: RecordingState) {
 ⋮----
 func onEncodedBufferReady(_ buffer: CVPixelBuffer, pts: CMTime) async {
 ⋮----

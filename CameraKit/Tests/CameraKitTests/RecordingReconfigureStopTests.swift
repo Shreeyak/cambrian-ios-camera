@@ -194,6 +194,27 @@ struct RecordingReconfigureStopTests {
         await engine.close()
     }
 
+    /// An app that saw `.idle` before `.finalizing` would show "finalizing" for good.
+    /// Repeated because a wrong order is a race, not a certainty.
+    @Test("recording states always arrive in order")
+    func recordingStatesArriveInOrder() async throws {
+        let engine = try await makeEngine(writer: FakeAssetWriter())
+        let collector = RecordingStateCollector()
+        let stream = await engine.recordingStateStream()
+        let collecting = Task { await collector.consume(stream) }
+        defer { collecting.cancel() }
+        var expected: [RecordingState] = []
+        for _ in 0..<200 {
+            _ = try await engine.startRecording(options: RecordingOptions())
+            try await engine.setCropRegion(Self.crop)
+            expected += [.recording, .finalizing, .idle(lastUri: nil)]
+            let count = expected.count
+            _ = await eventually { await collector.states.count >= count }
+        }
+        #expect(await collector.states == expected)
+        await engine.close()
+    }
+
     @Test("a recording started while the previous file closes is kept")
     func startDuringDrainWaits() async throws {
         let first = FakeAssetWriter()
