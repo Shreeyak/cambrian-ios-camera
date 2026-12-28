@@ -293,7 +293,7 @@ final class MetalPipeline: @unchecked Sendable {
     // inject the very flushes/barriers fusion removes and rig the baseline toward
     // fusing (CLAUDE.md §8, tautological-evidence trap). Windowed average + max are
     // logged every `gpuProfileWindow` frames via `CameraKitLog` (.public) for the
-    // `ipad-logs` skill. Flip `gpuProfilingEnabled` to true to capture; left off in
+    // `ferry logs capture`. Flip `gpuProfilingEnabled` to true to capture; left off in
     // committed code. Remove (or keep flag-off) once §7.2/§7.3 land.
     private static let gpuProfilingEnabled = false
     private static let gpuProfileWindow = 120  // ~4 s at 30 fps
