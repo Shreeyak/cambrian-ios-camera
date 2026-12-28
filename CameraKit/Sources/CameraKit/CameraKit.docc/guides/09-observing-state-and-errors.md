@@ -67,6 +67,37 @@ fatal ``CameraError`` warrants tearing down.
 readback. The full per-frame payload — both lanes plus metadata — is the
 ``FrameSet`` delivered to zero-copy consumers (<doc:10-advanced-zero-copy-consumers>).
 
+## The camera's values on every frame
+
+Every `Frame` from ``ConsumerRegistry`` carries a ``CameraFrameMetadata`` in
+`metadata`. Besides the convergence states it holds the camera's values, so a
+recording can show that its settings stayed locked:
+
+- ``CameraFrameMetadata/exposure`` is the exposure time and gain of this very
+  frame, which the camera wrote on the frame's buffer. The gain is a multiple of
+  the camera's lowest ISO. ``FrameExposure/exifISO`` is the same amplification
+  rounded to photography's standard ISO steps. `exposure` is `nil` when the
+  buffer carries none, and is never filled in from elsewhere.
+- ``CameraFrameMetadata/device`` is the newest reading of the camera device when
+  the frame arrived: exposure time, ISO, lens position, white-balance gains, and
+  whether each setting is locked. iOS gives lens position and gains for the
+  device only, not for a frame.
+
+CameraKit reads the device when it announces a change, and at least every 10th
+frame. ``DeviceReading/reportedNs`` says when, so a recording shows that a locked
+camera was confirmed again and again. Around a change, a frame can carry the
+reading from the other side of it for a few frames.
+
+```swift
+for try await frame in await engine.consumers.subscribe(stream: .primary, buffering: .latestWins) {
+    guard let camera = frame.metadata as? CameraFrameMetadata else { continue }
+    print(frame.timestampNs, camera.exposure?.durationNs ?? 0, camera.device?.isWhiteBalanceLocked ?? false)
+}
+```
+
+`Frame.timestampNs` is the capture time that AVFoundation stamped on the buffer,
+not the time of delivery.
+
 ## Reference integration
 
 `ios_example_app/ios_example_app/UI/ViewModel.swift` consumes `stateStream()` and

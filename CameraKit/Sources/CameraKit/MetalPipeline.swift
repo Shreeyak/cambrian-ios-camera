@@ -207,8 +207,8 @@ final class MetalPipeline: @unchecked Sendable {
     /// Internal RGBA16F "latest" textures — Metal-compute intermediates, NOT a
     /// delivery surface.
     ///
-    /// `_latestNaturalTex16F` is the Pass-1 output sampled by WB / black-point
-    /// calibration (`dispatchCenterPatchOnNatural` / `readbackNaturalCenterRegion`).
+    /// `_latestNaturalTap` holds the Pass-1 output sampled by WB / black-point
+    /// calibration (`samplePatch(_:of:)` / `readbackNaturalCenterRegion`).
     /// It stays 16F because the calibration math wants float headroom near black —
     /// the camera is 8-bit-locked, so this precision only buys anything in-shader,
     /// never at the delivery boundary. The preview/bridge surfaces are the BGRA8
@@ -220,11 +220,25 @@ final class MetalPipeline: @unchecked Sendable {
     /// Single writer on the AVF delivery queue (`addCompletedHandler`
     /// callback); readers on MainActor / sessionQueue. See `Mailbox<T>` for the
     /// safety contract. G-13 / Stage 06 design.
-    private let _latestNaturalTex16F = Mailbox<MTLTexture>()
+    private let _latestNaturalTap = Mailbox<NaturalTap>()
     private let _latestProcessedTex16F = Mailbox<MTLTexture>()
     private let _latestTrackerTex = Mailbox<MTLTexture>()
 
-    var latestNaturalTex16F: MTLTexture? { _latestNaturalTex16F.latest }
+    /// One frame's natural image with its capture time.
+    ///
+    /// Holding a tap keeps its pixels: the pool cannot give `buffer` to a later frame
+    /// while a calibration reads `texture`. `@unchecked Sendable`: nothing writes the
+    /// surface once the tap has been published.
+    struct NaturalTap: @unchecked Sendable {
+        let texture: MTLTexture
+        /// `nil` only for a texture that a test installed.
+        let buffer: CVPixelBuffer?
+        /// `Frame.timestampNs` of the same frame, or 0 for the blank seed.
+        let timestampNs: Int64
+    }
+
+    var latestNaturalTap: NaturalTap? { _latestNaturalTap.latest }
+    var latestNaturalTex16F: MTLTexture? { latestNaturalTap?.texture }
     var latestProcessedTex16F: MTLTexture? { _latestProcessedTex16F.latest }
     /// Tracker texture — `.bgra8Unorm`, downsampled from the **processed**
     /// (graded) lane (Pass-4 writes directly into the BGRA8 tracker pool; no
@@ -255,15 +269,6 @@ final class MetalPipeline: @unchecked Sendable {
 
     var latestProcessedBuffer: CVPixelBuffer? { _latestProcessedBuffer.latest }
     var latestTrackerBuffer: CVPixelBuffer? { _latestTrackerBuffer.latest }
-
-    /// PTS (in nanoseconds) of the most recent CMSampleBuffer encoded into `latestNaturalTex16F`.
-    ///
-    /// Read by `CameraEngine.awaitNaturalAfter` to confirm the natural texture
-    /// has been refreshed past a target buffer timestamp (e.g. the `t_apply`
-    /// from `setWhiteBalanceModeLocked(...handler:)`). Stored as Int64 ns to
-    /// allow lock-free CAS reads. Single writer: completion handler on the
-    /// delivery queue.
-    let latestNaturalPTSNs: ManagedAtomic<Int64> = ManagedAtomic(0)
 
     // MARK: - Pass 4 — tracker resample
 
@@ -305,11 +310,11 @@ final class MetalPipeline: @unchecked Sendable {
     /// Consumer registry handed in from CameraEngine.
     let consumers: ConsumerRegistry
 
-    /// Latest device KVO snapshot, shared by reference with `CameraEngine`.
+    /// Latest device report, shared by reference with `CameraEngine`.
     ///
-    /// Written by the engine's snapshot forwarder; read in the nonisolated
-    /// completion handler to build per-frame `CameraFrameMetadata` — no actor hop.
-    private let deviceSnapshot: Mailbox<DeviceStateSnapshot>
+    /// Written by the engine's snapshot forwarder; read on the delivery queue as each
+    /// frame arrives, to build its `CameraFrameMetadata` — no actor hop.
+    private let deviceReport: Mailbox<DeviceReport>
 
     // MARK: - Shared properties
 
@@ -328,7 +333,7 @@ final class MetalPipeline: @unchecked Sendable {
 
     /// Armed only while a calibration samples the natural tap (opt C).
     ///
-    /// When false, `renderFrame` skips the natural pool dequeue + write + mailbox/PTS
+    /// When false, `renderFrame` skips the natural pool dequeue + write + mailbox
     /// store, so the steady-state frame writes just the BGRA8 graded surface. Set from
     /// the actor (calibrate*); read on the `delivery` queue — hence a `ManagedAtomic`.
     let naturalTapArmed = ManagedAtomic<Bool>(false)
@@ -430,7 +435,7 @@ final class MetalPipeline: @unchecked Sendable {
         gate: ManagedAtomic<Bool>,
         consumers: ConsumerRegistry,
         engineSessionToken: ManagedAtomic<UInt64>,
-        deviceSnapshot: Mailbox<DeviceStateSnapshot>,
+        deviceReport: Mailbox<DeviceReport>,
         trackerHeight: Int? = nil,
         firstFrameNumber: UInt64 = 0
     ) throws {
@@ -438,7 +443,7 @@ final class MetalPipeline: @unchecked Sendable {
         submissionGate = gate
         self.engineSessionToken = engineSessionToken
         self.consumers = consumers
-        self.deviceSnapshot = deviceSnapshot
+        self.deviceReport = deviceReport
         self.captureSize = captureSize
         let resolvedOutputSize = outputSize ?? captureSize
         self.outputSize = resolvedOutputSize
@@ -748,7 +753,7 @@ final class MetalPipeline: @unchecked Sendable {
         // result (bgra8→bgra8, sidestepping any rgba16f→bgra8 MPS format-compat
         // concern). remove-natural-lane: the per-frame natural pack was cut — the
         // streaming natural lane is gone. The internal 16F natural texture (decode
-        // output, `_latestNaturalTex16F`) is preserved for calibration; the natural
+        // output, `_latestNaturalTap`) is preserved for calibration; the natural
         // *still* (`captureNaturalPicture`) converts on demand via `renderStill`.
         let processedEightBitPair: (buffer: CVPixelBuffer, texture: MTLTexture)? =
             try? texturePool.dequeueEightBitPoolTexture(
@@ -834,8 +839,15 @@ final class MetalPipeline: @unchecked Sendable {
         // Capture all frame-local values before the completion handler. CMSampleBuffer
         // is not Sendable; capture derived values (CMTime, metadata snapshot) instead.
         let captureTime = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+        // frame-metadata-signals: this frame's own exposure, and the device's newest report
+        // as the frame arrives. No report before the first KVO snapshot → all-unknown →
+        // `settled == false` (fail-safe: never seed pre-snapshot).
+        let frameMeta = CameraFrameMetadata(
+            exposure: FrameExposure(sampleBuffer: sampleBuffer), report: deviceReport.latest)
         let fn = frameNumber
-        let naturalBufForCompletion = naturalPair?.buffer  // opt C: retain the armed tap buffer
+        let naturalTap = naturalPair.map {
+            NaturalTap(texture: $0.texture, buffer: $0.buffer, timestampNs: captureTime.timestampNanoseconds)
+        }
         let trackerBuf = trackerPair?.buffer
         let trackerTex = trackerPair?.texture
         let consumers = self.consumers
@@ -915,13 +927,7 @@ final class MetalPipeline: @unchecked Sendable {
             // carries a PixelHandle lease that locks the pool buffer until the
             // consumer releases it (the holdable lease, §4.1). Both lanes share
             // `fn` (the cross-lane correlation index) and `tsNs`.
-            let tsNs = Int64(CMTimeGetSeconds(captureTime) * 1_000_000_000)
-            // frame-metadata-signals: build typed convergence metadata from the
-            // latest device KVO snapshot. `nil` before the first snapshot →
-            // all-unknown → `settled == false` (fail-safe: never seed pre-snapshot).
-            let frameMeta =
-                self.deviceSnapshot.latest.map(CameraFrameMetadata.init(snapshot:))
-                ?? CameraFrameMetadata()
+            let tsNs = captureTime.timestampNanoseconds
             if let processedEightBitBuf,
                 let primaryPixels = PixelHandle(pixelBuffer: processedEightBitBuf, format: .bgra8)
             {
@@ -946,28 +952,16 @@ final class MetalPipeline: @unchecked Sendable {
             // intermediate for calibration/diagnostic sampling — never delivered
             // (remove-natural-lane). `captureImage` reads the processed BGRA8 buffer
             // mailbox; `captureNaturalPicture` converts on demand via `renderStill`.
-            // Natural tap (opt C): stored + PTS-advanced ONLY when it was written this
-            // frame (a calibration is armed). Retain its pool buffer here until GPU
-            // completion so the write target isn't recycled mid-render.
-            if let naturalTexI {
-                self._latestNaturalTex16F.store(naturalTexI)
+            // Natural tap (opt C): stored ONLY when it was written this frame (a
+            // calibration is armed). Capturing it here also keeps its pool buffer from
+            // being recycled mid-render. An out-of-order completion (rare across Metal
+            // queues) must not replace a newer frame.
+            if let naturalTap, naturalTap.timestampNs >= self.latestNaturalTap?.timestampNs ?? 0 {
+                self._latestNaturalTap.store(naturalTap)
                 if logFirstAfterGate {
                     CameraKitLog.notice(
                         .metal, "[resume] first texture stored (t1c) — preview texture live")
                 }
-                // Publish the buffer PTS as nanoseconds so `awaitNaturalAfter` /
-                // `awaitNaturalRefresh` can confirm the tap has advanced past a given
-                // timestamp. CAS loop only advances the published PTS — out-of-order
-                // command-buffer completion (rare across Metal queues) must not regress it.
-                let captureNs = Int64(CMTimeGetSeconds(captureTime) * 1_000_000_000)
-                var cur = self.latestNaturalPTSNs.load(ordering: .relaxed)
-                while captureNs > cur {
-                    let (ok, actual) = self.latestNaturalPTSNs.compareExchange(
-                        expected: cur, desired: captureNs, ordering: .releasing)
-                    if ok { break }
-                    cur = actual
-                }
-                withExtendedLifetime(naturalBufForCompletion) {}
             }
             // BGRA8 mailbox (read by `captureImage`): store only the real BGRA8
             // buffer; on the rare miss keep the previous good frame, never a 16F one.
@@ -1083,7 +1077,7 @@ final class MetalPipeline: @unchecked Sendable {
         if let nat = try? texturePool.dequeuePoolTexture(
             pool: naturalPool, width: outputSize.width, height: outputSize.height)
         {
-            _latestNaturalTex16F.store(nat.texture)
+            _latestNaturalTap.store(NaturalTap(texture: nat.texture, buffer: nat.buffer, timestampNs: 0))
         }
         // (optimization B: no 16F processed seed — the graded surface is BGRA8 below.)
         if let proc8 = try? texturePool.dequeueEightBitPoolTexture(
@@ -1113,22 +1107,33 @@ final class MetalPipeline: @unchecked Sendable {
         return max(16, scaled)
     }
 
-    /// Encodes the center-patch sampler over a caller-supplied texture and returns one RgbSample.
-    private func dispatchCenterPatch(on tex: MTLTexture) async throws -> RgbSample {
-        // P2a — patch scales to the OUTPUT (crop-region) size, since the natural/
-        // processed textures sampled here are now `outputSize`. The static
-        // method's `captureSize:` label is kept to avoid cross-file churn.
-        let patchSize = Self.scaledCenterPatchSize(captureSize: outputSize)
-        let texW = tex.width
-        let texH = tex.height
-        guard texW >= patchSize, texH >= patchSize else {
+    /// Trimmed mean of a square of the **natural** image (Pass-1 output), per channel.
+    ///
+    /// The natural image carries the deterministic BT.601 full-range YCbCr→RGB
+    /// matrix conversion of the AVF sample buffer — and **nothing else**. No
+    /// shader-applied processing: no BCSG, no gamma curve, no saturation, no
+    /// black-balance, no calibration-derived gains beyond what AVF already
+    /// applied at the sensor. WB calibration must sample here so the gains computed
+    /// don't feed back the previously-applied calibration state.
+    ///
+    /// - Parameters:
+    ///   - region: The square, in output pixels (`CalibrationSample.region(around:in:)`).
+    ///   - tap: The frame to read. It is held until the GPU has finished reading.
+    func samplePatch(_ region: Rect, of tap: NaturalTap) async throws -> RgbSample {
+        let tex = tap.texture
+        let patchSize = region.width
+        // The shader reads a square and the buffers hold `centerPatchSizePx` squared.
+        guard patchSize > 0, region.height == patchSize, patchSize <= Constants.centerPatchSizePx,
+            region.x >= 0, region.y >= 0,
+            region.x + patchSize <= tex.width, region.y + patchSize <= tex.height
+        else {
             throw MetalError.unsupportedFormat
         }
 
         var uniform = PatchUniform(
             patchSize: UInt32(patchSize),
-            patchOriginX: UInt32((texW - patchSize) / 2),
-            patchOriginY: UInt32((texH - patchSize) / 2)
+            patchOriginX: UInt32(region.x),
+            patchOriginY: UInt32(region.y)
         )
 
         guard let commandBuffer = commandQueue.makeCommandBuffer() else {
@@ -1166,6 +1171,7 @@ final class MetalPipeline: @unchecked Sendable {
             }
             commandBuffer.commit()
         }
+        withExtendedLifetime(tap) {}
 
         let count = patchSize * patchSize
         let trimCount = Int(Double(count) * Constants.centerPatchTrimRatio)
@@ -1175,27 +1181,12 @@ final class MetalPipeline: @unchecked Sendable {
         return RgbSample(r: Double(r), g: Double(g), b: Double(b))
     }
 
-    /// WB calibration entry point — samples the latest **natural** texture (Pass-1 output).
-    ///
-    /// `naturalTex` carries the deterministic BT.601 full-range YCbCr→RGB
-    /// matrix conversion of the AVF sample buffer — and **nothing else**. No
-    /// shader-applied processing: no BCSG, no gamma curve, no saturation, no
-    /// black-balance, no calibration-derived gains beyond what AVF already
-    /// applied at the sensor. This is the most pre-grade signal accessible on
-    /// the GPU; the only step further upstream is CPU readback of the NV12
-    /// pixel buffer with manual YUV→RGB on CPU, which produces identical
-    /// values. WB calibration must sample here so the gains computed don't
-    /// feed back the previously-applied calibration state.
+    /// Samples the centered patch of the latest natural tap.
     func dispatchCenterPatchOnNatural() async throws -> RgbSample {
-        // Read the live mailbox directly: do NOT route through `currentTexture()`,
-        // which falls back to a blank pool buffer for the preview path. A
-        // calibration sample of a blank texture is silently (0,0,0) — worse than
-        // a thrown error. Single-writer invariant (delivery queue) + Metal's
-        // command-buffer retention through encode make this read race-free.
-        guard let naturalTex = latestNaturalTex16F else {
+        guard let tap = latestNaturalTap else {
             throw MetalError.noFrameAvailable
         }
-        return try await dispatchCenterPatch(on: naturalTex)
+        return try await samplePatch(CalibrationSample.region(around: nil, in: outputSize), of: tap)
     }
 
     /// Reads back a centered square region of the **natural** (pre-grade) lane as
@@ -1208,8 +1199,9 @@ final class MetalPipeline: @unchecked Sendable {
     func readbackNaturalCenterRegion(
         side: Int
     ) async throws -> (pixels: [SIMD3<Float>], width: Int, height: Int) {
-        guard let natTex = latestNaturalTex16F else { throw MetalError.noFrameAvailable }
-        return try await readbackCenterRegion(from: natTex, side: side)
+        guard let tap = latestNaturalTap else { throw MetalError.noFrameAvailable }
+        defer { withExtendedLifetime(tap) {} }
+        return try await readbackCenterRegion(from: tap.texture, side: side)
     }
 
     /// Extracts the centered `side × side` window of `source` on the GPU, then
@@ -1321,7 +1313,7 @@ final class MetalPipeline: @unchecked Sendable {
             gate: ManagedAtomic<Bool>(gateOpen),
             consumers: ConsumerRegistry(),
             engineSessionToken: ManagedAtomic<UInt64>(0),
-            deviceSnapshot: Mailbox<DeviceStateSnapshot>(),
+            deviceReport: Mailbox<DeviceReport>(),
             trackerHeight: trackerHeight
         )
     }
@@ -1347,7 +1339,7 @@ final class MetalPipeline: @unchecked Sendable {
             gate: ManagedAtomic<Bool>(gateOpen),
             consumers: consumers,
             engineSessionToken: ManagedAtomic<UInt64>(0),
-            deviceSnapshot: Mailbox<DeviceStateSnapshot>(),
+            deviceReport: Mailbox<DeviceReport>(),
             trackerHeight: trackerHeight
         )
     }
@@ -1387,7 +1379,7 @@ extension MetalPipeline {
     func setLatestNaturalForTest(texture: MTLTexture) {
         // remove-natural-lane: only the internal 16F natural texture survives (the
         // calibration sampler input); there is no streaming natural buffer mailbox.
-        _latestNaturalTex16F.store(texture)
+        _latestNaturalTap.store(NaturalTap(texture: texture, buffer: nil, timestampNs: 0))
     }
 
     /// Arms/disarms the natural tap (opt C) so a test can make `renderFrame` write the

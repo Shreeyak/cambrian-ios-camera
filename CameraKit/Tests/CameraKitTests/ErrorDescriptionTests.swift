@@ -66,7 +66,7 @@ struct ErrorDescriptionTests {
             .recording(.diskFull), .capture(.alreadyInFlight), .fatal(cam),
             .invalidOutputPath(URL(fileURLWithPath: "/etc/x")), .calibrationInProgress,
             .blackPointCalibrationFailed(reason: "too bright"),
-            .whiteBalanceCalibrationFailed(reason: "too dim"),
+            .whiteBalanceCalibrationFailed(cause: .noFreshFrame, reason: "no new picture"),
             .whiteBalanceNotCalibrated, .blackPointNotCalibrated,
         ]
         for e in cases { assertDescribed(e, "EngineError.\(e)") }

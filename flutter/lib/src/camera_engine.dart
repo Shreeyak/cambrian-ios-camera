@@ -230,8 +230,8 @@ class CameraEngine {
   ///
   /// Locks the hardware gains and derives + enables the WB chroma residual and,
   /// when [whitePoint] is true (brightfield, the default), the white-point level.
-  /// Throws a [CameraException] with [CameraErrorCode.calibrationFailed] when the
-  /// field isn't bright enough.
+  /// Every field is accepted, also a dark or clipped one. Throws a [CameraException]
+  /// with [CameraErrorCode.calibrationFailed] when the camera delivers no new frame.
   Future<g.CalibrationResult> calibrateWhite({bool whitePoint = true}) =>
       _guard(() => _api.calibrateWhite(whitePoint));
 

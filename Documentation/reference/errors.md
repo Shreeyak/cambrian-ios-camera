@@ -204,7 +204,7 @@ case blackPointNotCalibrated
 case calibrationInProgress
 ```
 
-A `calibrate*()` call is in flight; conflicting mutating ops (`updateSettings(...)` touching white balance, `setResolution(...)`) must not race with it.
+A `calibrate*()` or `restoreWhiteBalance(_:)` call is in flight; conflicting ops (another of these calls, `whiteBalanceSnapshot()`, `updateSettings(...)` touching white balance, and during a calibration `setResolution(...)`) must not race with it.
 
 ### EngineError.cameraDenied
 
@@ -286,13 +286,13 @@ case sessionLifecycleTimeout
 case settingsConflict(reason: String)
 ```
 
-### EngineError.whiteBalanceCalibrationFailed(reason:)
+### EngineError.whiteBalanceCalibrationFailed(cause:reason:)
 
 ```swift
-case whiteBalanceCalibrationFailed(reason: String)
+case whiteBalanceCalibrationFailed(cause: WhiteBalanceCalibrationFailure, reason: String)
 ```
 
-A `calibrateWhite()` call could not derive a valid white reference — the sampled patch was not bright enough to be a white field. The `reason` is operator-facing (e.g. "point at a bright, evenly-lit white field").
+A `calibrateWhite()` call could not sample a patch. Choose a message or an action by `cause`. The `reason` is a full sentence for the operator.
 
 ### EngineError.whiteBalanceNotCalibrated
 
@@ -307,6 +307,38 @@ case whiteBalanceNotCalibrated
 ```swift
 var errorDescription: String? { get }
 ```
+
+## WhiteBalanceCalibrationFailure
+
+*Enum*
+
+```swift
+enum WhiteBalanceCalibrationFailure
+```
+
+Why `calibrateWhite()` could not sample a patch.
+
+### init(rawValue:)
+
+```swift
+init?(rawValue: String)
+```
+
+### WhiteBalanceCalibrationFailure.invalidPoint
+
+```swift
+case invalidPoint
+```
+
+A coordinate of the sample point is not a number.
+
+### WhiteBalanceCalibrationFailure.noFreshFrame
+
+```swift
+case noFreshFrame
+```
+
+The camera delivered no new frame to sample.
 
 ## MetalError
 
@@ -328,7 +360,7 @@ case commandBufferFailed(code: Int)
 case noFrameAvailable
 ```
 
-Calibration / sampling path required the latest natural texture but the mailbox is still empty (no frame delivered yet, or post-pause/close).
+A calibration or a sampling call needed a natural frame and the camera delivered none (no new one within 1 s, none yet, or post-pause/close).
 
 ### MetalError.pipelineStateCompilation(_:)
 

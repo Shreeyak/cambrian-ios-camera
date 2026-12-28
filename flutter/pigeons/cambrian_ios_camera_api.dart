@@ -345,8 +345,8 @@ abstract class CameraEngineHostApi {
   //
   // calibrateWhite samples a white field, locks the hardware gains, and
   // derives + enables the WB chroma residual and — when [whitePoint] is true —
-  // the white-point level (brightfield). Throws CameraErrorCode.calibrationFailed
-  // when the field isn't bright enough.
+  // the white-point level (brightfield). Every field is accepted. Throws
+  // CameraErrorCode.calibrationFailed when the camera delivers no new frame.
   @async
   CalibrationResult calibrateWhite(bool whitePoint);
 

@@ -78,19 +78,18 @@ enum Constants {
     /// mostly (not merely partly) dark. Build-time tunable.
     static let blackPointMinKeptFraction: Double = 0.4
 
-    /// Minimum patch brightness (mean of the trimmed per-channel sample, in
-    /// gamma/display space, 0…1) for `calibrateWhite()` to accept a white field.
-    ///
-    /// The symmetric guard to `blackPointMinKeptFraction`: calibrating white
-    /// against a dark/garbage field would compute huge, meaningless chroma gains.
-    /// `0.2` ≈ 51/255 cleanly separates a real white field (bright) from a dark
-    /// field (near-black) while staying lenient enough not to reject a dimly-lit
-    /// but valid white reference. Build-time tunable.
-    static let whiteFieldMinSampleGamma: Double = 0.2
-    /// Per-step log2-space cap retained on `CalibrationCompute.grayWorldGains`
-    /// for unit-test stability. `calibrateWB` itself no longer iterates —
-    /// the helper is kept as a pure utility but isn't in the live path.
+    /// Per-step log2-space cap on the gain change of `CalibrationCompute.grayWorldGains`,
+    /// which a white calibration at a sample point repeats.
     static let wbGrayWorldLogCap: Float = 0.25
+    /// Largest spread between a patch's channels, as a fraction of the brightest
+    /// (gamma space), at which the hardware gains count as matched to the patch.
+    ///
+    /// 0.02 is 4 of 200 levels. The colour-cast correction removes what is left.
+    static let wbPatchNeutralSpread: Double = 0.02
+    /// Most times a white calibration at a sample point sets the hardware gains.
+    ///
+    /// Eight steps of `wbGrayWorldLogCap` can change a gain fourfold.
+    static let wbPatchMaxIterations: Int = 8
     /// Per-frame wall-clock budget at 30fps (constants.md line 15).
     static let frameLatencyBudgetMs: Int = 33
 

@@ -21,10 +21,10 @@ struct CaptureNaturalPictureTests {
 
     // MARK: - Photo-quality prioritization (CAMERAKIT-REQUESTS #2)
 
-    /// `OpenConfiguration.photoQualityPrioritization` defaults to `.balanced`, so
-    /// existing consumers keep today's behavior.
-    @Test func photoQualityDefaultsToBalanced() {
-        #expect(OpenConfiguration().photoQualityPrioritization == .balanced)
+    /// `OpenConfiguration.photoQualityPrioritization` defaults to `.speed`, the only level
+    /// that keeps a manual exposure time and ISO at every capture size.
+    @Test func photoQualityDefaultsToSpeed() {
+        #expect(OpenConfiguration().photoQualityPrioritization == .speed)
     }
 
     /// `StillPhotoCapture.makeSettings(quality:)` maps each CameraKit quality to the
@@ -36,6 +36,18 @@ struct CaptureNaturalPictureTests {
                 == .balanced)
         #expect(
             StillPhotoCapture.makeSettings(quality: .quality).photoQualityPrioritization == .quality)
+    }
+
+    /// The log line about a photo names the photo's own exposure time and ISO.
+    @Test func exposureTextReadsThePhotosMetadata() {
+        let exif: [String: Any] = [
+            kCGImagePropertyExifExposureTime as String: 0.00025,
+            kCGImagePropertyExifISOSpeedRatings as String: [640],
+        ]
+        #expect(
+            StillPhotoCapture.exposureText([kCGImagePropertyExifDictionary as String: exif])
+                == "exposureNs=250000 iso=640")
+        #expect(StillPhotoCapture.exposureText([:]) == "exposureNs=? iso=?")
     }
 
     @Test("encode-natural-jpeg-round-trip: BGRA8 round-trips through JPEG within ±8 LSB")

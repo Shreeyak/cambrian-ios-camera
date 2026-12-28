@@ -68,15 +68,34 @@ var wbGainR: Double?
 struct CameraFrameMetadata
 ```
 
-The camera's per-frame metadata, carried on every delivered ``Frame``. Carries the **typed decision signals** a consumer branches on — convergence state derived from the real device (`DeviceStateSnapshot` / KVO), never a zero-valued placeholder. Heavyweight debug detail (full AF/WB/AE state, grade params) is NOT here — it rides the low-rate `frameResultStream()` JSON payload (`FrameResult.diagnosticsJSON`). Rule (frame-metadata-signals): anything a consumer makes a control decision on is a typed member here. Consumers downcast `Frame.metadata` to this type at the camera-source boundary, then read `settled` (and/or the per-axis states) to gate decisions such as a first-writer-wins mosaic seed.
+The camera's per-frame metadata, carried on every delivered ``Frame``. Carries the **typed decision signals** a consumer branches on — convergence state derived from the real device (`DeviceStateSnapshot` / KVO), never a zero-valued placeholder — and the camera's values, so that a recording can show that its settings stayed locked. Heavyweight debug detail (grade params) is NOT here — it rides the low-rate `frameResultStream()` JSON payload (`FrameResult.diagnosticsJSON`). Rule (frame-metadata-signals): anything a consumer makes a control decision on is a typed member here. The camera's values come from two places with different meanings: Consumers downcast `Frame.metadata` to this type at the camera-source boundary, then read `settled` (and/or the per-axis states) to gate decisions such as a first-writer-wins mosaic seed. The stored size is 24 bytes, which Swift keeps inside `any FrameMetadata` without a heap allocation. A larger value would cost one per frame.
 
-### init(focusState:wbState:exposureState:)
+- ``exposure`` was written on this frame's own buffer.
+- ``device`` is the newest reading of the camera device when the frame arrived.
+
+### init(focusState:wbState:exposureState:exposure:device:)
 
 ```swift
-init(focusState: FocusState = .unknown, wbState: WhiteBalanceState = .unknown, exposureState: ExposureState = .unknown)
+init(focusState: FocusState = .unknown, wbState: WhiteBalanceState = .unknown, exposureState: ExposureState = .unknown, exposure: FrameExposure? = nil, device: DeviceReading? = nil)
 ```
 
 Designated init. `settled` is computed as the conjunction of the three axes; it is never set independently. Defaults are `.unknown` (pre-snapshot fail-safe: `settled == false`, so an unconverged-or-unknown frame never seeds).
+
+### device
+
+```swift
+var device: DeviceReading? { get }
+```
+
+The newest reading of the camera device when this frame arrived, or `nil` before the first one. Not measured for this frame; see ``DeviceReading``.
+
+### exposure
+
+```swift
+var exposure: FrameExposure? { get }
+```
+
+The exposure this very frame was captured with, or `nil` if its buffer did not carry it. Never filled in from the device: the device's present values are in ``device``.
 
 ### exposureState
 
@@ -102,6 +121,116 @@ let settled: Bool
 
 ```swift
 let wbState: WhiteBalanceState
+```
+
+## FrameExposure
+
+*Struct*
+
+```swift
+struct FrameExposure
+```
+
+The exposure one frame was captured with, as the camera wrote it on that frame's buffer.
+
+### init(durationNs:gain:exifISO:)
+
+```swift
+init(durationNs: Int64, gain: Float?, exifISO: Float)
+```
+
+### durationNs
+
+```swift
+let durationNs: Int64
+```
+
+How long the sensor collected light, in nanoseconds.
+
+### exifISO
+
+```swift
+let exifISO: Float
+```
+
+The ISO in the buffer's Exif record, which is rounded to photography's standard steps: 720 becomes 640.
+
+### gain
+
+```swift
+let gain: Float?
+```
+
+How much the signal was amplified, as a multiple of the camera's lowest ISO, or `nil` if not on the buffer. Times the active format's lowest ISO this is the frame's exact ISO, so it shows a change that ``exifISO`` rounds away.
+
+## DeviceReading
+
+*Struct*
+
+```swift
+struct DeviceReading
+```
+
+What the camera device last reported about itself. These are the device's values, not measurements of a frame. CameraKit takes a new reading when the device announces a change, and at least every 10th frame, so ``reportedNs`` shows that the values were confirmed again throughout a recording. Around a change, a frame can carry the reading from the other side of it.
+
+### init(reportedNs:exposureDurationNs:iso:lensPosition:whiteBalanceGains:isExposureLocked:isFocusLocked:isWhiteBalanceLocked:)
+
+```swift
+init(reportedNs: Int64, exposureDurationNs: Int64, iso: Float, lensPosition: Float, whiteBalanceGains: WhiteBalanceGains, isExposureLocked: Bool, isFocusLocked: Bool, isWhiteBalanceLocked: Bool)
+```
+
+### exposureDurationNs
+
+```swift
+let exposureDurationNs: Int64
+```
+
+### isExposureLocked
+
+```swift
+let isExposureLocked: Bool
+```
+
+Whether the exposure time and ISO are fixed, at given values or as they were.
+
+### isFocusLocked
+
+```swift
+let isFocusLocked: Bool
+```
+
+### isWhiteBalanceLocked
+
+```swift
+let isWhiteBalanceLocked: Bool
+```
+
+### iso
+
+```swift
+let iso: Float
+```
+
+### lensPosition
+
+```swift
+let lensPosition: Float
+```
+
+0 is the nearest focus and 1 the farthest; it has no unit of length.
+
+### reportedNs
+
+```swift
+let reportedNs: Int64
+```
+
+When CameraKit read these values, in nanoseconds on the host clock, the one `Frame.timestampNs` is on.
+
+### whiteBalanceGains
+
+```swift
+let whiteBalanceGains: WhiteBalanceGains
 ```
 
 ## FocusState

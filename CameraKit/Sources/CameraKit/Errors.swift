@@ -82,18 +82,20 @@ public enum EngineError: Error, Sendable {
     ///
     /// See `OutputPathResolver` for the valid-locations list.
     case invalidOutputPath(URL)
-    /// A `calibrate*()` call is in flight; conflicting mutating ops
-    /// (`updateSettings(...)` touching white balance, `setResolution(...)`)
+    /// A `calibrate*()` or `restoreWhiteBalance(_:)` call is in flight; conflicting
+    /// ops (another of these calls, `whiteBalanceSnapshot()`, `updateSettings(...)`
+    /// touching white balance, and during a calibration `setResolution(...)`)
     /// must not race with it. Phase-2 design §2b concurrency contract.
     case calibrationInProgress
     /// A `calibrateBlack()` call could not derive a valid black point — the
     /// sampled patch was not dark enough (too few near-black pixels). The
     /// `reason` is operator-facing (e.g. "point at a uniformly dark field").
     case blackPointCalibrationFailed(reason: String)
-    /// A `calibrateWhite()` call could not derive a valid white reference — the
-    /// sampled patch was not bright enough to be a white field. The `reason` is
-    /// operator-facing (e.g. "point at a bright, evenly-lit white field").
-    case whiteBalanceCalibrationFailed(reason: String)
+    /// A `calibrateWhite()` call could not sample a patch.
+    ///
+    /// Choose a message or an action by `cause`. The `reason` is a full sentence for
+    /// the operator.
+    case whiteBalanceCalibrationFailed(cause: WhiteBalanceCalibrationFailure, reason: String)
     /// `enableWhiteBalance()` / `enableWhitePoint()` was called before a white
     /// reference was calibrated (or while white balance is in auto, where a
     /// software residual can't sit on moving hardware gains). Run
@@ -102,6 +104,14 @@ public enum EngineError: Error, Sendable {
     /// `enableBlackPoint()` was called before a dark field was calibrated (the
     /// stored offsets are still identity). Run `calibrateBlack()` first.
     case blackPointNotCalibrated
+}
+
+/// Why `calibrateWhite()` could not sample a patch.
+public enum WhiteBalanceCalibrationFailure: String, Sendable, Hashable, CaseIterable {
+    /// The camera delivered no new frame to sample.
+    case noFreshFrame
+    /// A coordinate of the sample point is not a number.
+    case invalidPoint
 }
 
 // MARK: - LocalizedError (Task #1 — full sweep)
@@ -150,7 +160,7 @@ extension EngineError: LocalizedError {
         case .calibrationInProgress:
             return "A calibration is in progress — try again once it finishes."
         case .blackPointCalibrationFailed(let reason),
-            .whiteBalanceCalibrationFailed(let reason):
+            .whiteBalanceCalibrationFailed(_, let reason):
             return reason
         case .whiteBalanceNotCalibrated:
             return
@@ -259,8 +269,8 @@ public enum MetalError: Error, Sendable, Equatable {
     case textureAllocationFailed
     case pipelineStateCompilation(String)
     case unsupportedFormat
-    /// Calibration / sampling path required the latest natural texture but the
-    /// mailbox is still empty (no frame delivered yet, or post-pause/close).
+    /// A calibration or a sampling call needed a natural frame and the camera delivered
+    /// none (no new one within 1 s, none yet, or post-pause/close).
     case noFrameAvailable
 }
 

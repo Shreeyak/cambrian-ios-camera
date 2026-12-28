@@ -94,6 +94,14 @@ public enum CalibrationCompute {
         return exp2(cappedLog)
     }
 
+    /// Whether the channels of a gamma-encoded sample differ by at most
+    /// `Constants.wbPatchNeutralSpread` of the brightest one.
+    static func isNearlyNeutral(_ sample: RgbSample) -> Bool {
+        let high = max(sample.r, sample.g, sample.b)
+        let low = min(sample.r, sample.g, sample.b)
+        return high - low <= Constants.wbPatchNeutralSpread * high
+    }
+
     // MARK: - linear-normalization-stage: statistical black point
 
     /// sRGB EOTF (gamma → linear) — the TRUE piecewise curve (IEC 61966-2-1).
@@ -239,7 +247,7 @@ public enum CalibrationCompute {
     /// divide by zero; on a real white field every channel is bright.
     ///
     /// - Parameter whiteSample: per-channel **gamma-encoded** RGB of the locked
-    ///   white-field patch (`sampleCenterPatchOnNatural()`'s `after`).
+    ///   white-field patch (`CalibrationResult.after`).
     /// - Returns: the per-channel chroma gains and the scalar white-point level.
     public static func whiteBalanceResidual(
         whiteSample: RgbSample

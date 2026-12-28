@@ -198,4 +198,98 @@ docs/superpowers/specs/2026-05-15-post-stage-12-hardening-design.md.
 
 2026-12-28 [rebuild-identity] claude — Work that suspends in `endRecording` compares `cameraSession` by identity afterwards, because the Photos publish can outlast a close and a reopen. `teardown` clears `cameraSession` before its own awaits for the same reason. `stopRecording()` names an ended recording's cause from an engine flag (`recordingEndedByChange`), since the recording itself is already gone.
 
+2026-12-28 [per-frame-camera-values: values] claude — `CameraFrameMetadata` holds two kinds of camera values, always, without a switch. `exposure` (`FrameExposure`) belongs to that very frame: exposure time and gain from the pixel buffer's `MetadataDictionary` attachment, ISO from the sample buffer's Exif attachment. `device` (`DeviceReading`) is a reading of `AVCaptureDevice`: exposure time, ISO, lens position, white-balance gains, the three lock flags, and `reportedNs`, when it was read. iOS gives lens position and white-balance gains for the device only. Apple documents neither attachment for `AVCaptureVideoDataOutput`; on an iPad (A16, iPadOS 27.2.1) both were on every frame of two 20 s recordings, 4800 frames at 240 fps and 1200 frames at 4K 60 fps. With settings locked, no value differs between any two frames of either: 4.086 ms and gain 40 (ISO 720) in the first, 9.984 ms and gain 95.877 (ISO 1725.8) in the second. The device readings behind them were at most 32 ms and 142 ms old. Without the attachments `exposure` is `nil` and is never filled in from the device.
+
+2026-12-28 [per-frame-camera-values: rounding] claude — The Exif record rounds: ISO goes to photography's standard steps (720 → 640, 733.8 → 800, 504 → 500) and exposure time to 1/whole number (4.086 ms → 1/245 s = 4.0816 ms). A change inside a step is invisible there, so `durationNs` and `gain` come from the pixel buffer's own record. gain = `AGC` × `sensorDGain` × `ispDGain` / 256³ / `ispDGainRangeExpansionFactor`; times the format's lowest ISO (18) it gives 18.35, 399.88, 720.0 and 1725.78, equal to the device's ISO in those four cases. The formula was found by fitting; Apple does not publish it. The rounded ISO is named `exifISO` so that nobody takes it for the exact one.
+
+2026-12-28 [per-frame-camera-values: which frame] claude — Three runs with deliberate steps (240 fps and 60 fps) compared the attachments, the device getters and the completion handlers' "first buffer" times. The Exif values changed 0 to 3 frames before the exposure handler's time; the device getters changed on the same frame as the Exif values or one frame later, and exposure time and ISO did not always change together. So a device reading cannot be assigned to a frame, which is why it is a separate type.
+
+2026-12-28 [per-frame-camera-values: cost] claude — `CameraFrameMetadata` stays at 24 bytes, the most Swift keeps inside `any FrameMetadata` without a heap allocation; a test guards it. The device's values sit behind one shared reference, allocated per reading, not per frame. The dictionaries are searched in place. No key-value observation fires per frame while the values hold. A 20 s recording at 1080p 240 fps with a 512x512 crop dropped 0 of 4800 frames at 63 % CPU, peak 68 % (64 % and 70 % before the change), and one at 4K 60 fps with a 1080x1080 crop dropped 0 of 1200 at 38 %, peak 42 % (38 % and 40 %). The cost is below what these tests can show.
+
+2026-12-28 [per-frame-camera-values: heartbeat] claude — Key-value observation alone cannot prove a lock, because an observer that stopped looks like a camera that does not change. `onFrameTick` therefore reads the device every 10th frame, off the delivery queue, and stores the reading unless KVO already delivered a newer one. `reportedNs` advances while the values hold. `isAdjustingExposure` is now observed as well; before, `exposureState` could stay on an old value.
+
+2026-12-28 [per-frame-camera-values: ADR-22] claude — `KVOAsyncStream` buffers `.bufferingNewest(64)`, where ADR-22 prescribes `.bufferingOldest(64)`. Every element is a complete snapshot, so on overflow the newest one must survive; keeping the oldest would leave a stale state as the last word.
+
+2026-12-28 [per-frame-camera-values: timestamps] claude — `Frame.timestampNs` is the sample buffer's presentation time, the capture time, not the time of delivery. On the iPad the session's synchronization clock and the input port's clock are both the host clock, which agrees with `CLOCK_UPTIME_RAW` to within the cost of reading it (under 1 µs). The conversion to nanoseconds is now integer arithmetic; it went through `Double` seconds, which cost about 1 ns. Frame spacing was steady to under 0.5 µs after the first two seconds. The presentation time does not mark the start or middle of the exposure: delivery came about 26 ms after it at both 1 ms and 15 ms of exposure, so it keeps a fixed distance to the end of the exposure or the readout. The middle of the exposure is thus about half the exposure time earlier, plus a constant that is unknown; a flashing light with a known time would measure it.
+
+2026-12-28 [per-frame-camera-values: session clock] claude — `CameraEngine.naturalTap(appliedAt:of:)` compares completion-handler times, which Apple documents as device-clock times, with presentation times on the session clock, without converting. On this iPad both are the host clock, so there is no error, and the code was left alone.
+
+2026-12-28 [per-frame-camera-values: open] claude — Not measured: the constant between the presentation time and the end of the exposure; the iPad clock's error against UTC, and how far it drifts from the capture clock over a long clip; whether other iPad models or system versions write `MetadataDictionary` with the same keys, without which `gain` is `nil` and `durationNs` is the rounded Exif value.
+
+2026-12-28 [white balance at start: preset] claude — Starting with white balance locked to a preset needs a change. `CameraEngine.setWBPreset(_:)` is internal (the `WhiteBalancePreset` enum is public). It needs an open engine, does not record `wbMode` in the current settings, so a later `updateSettings` can return white balance to automatic, and ends by waiting for a natural frame, which outside a calibration nobody produces, so it would throw `noFrameAvailable` after 1 s even though the preset was set. Either make it public and let it record the mode, or, better, add a preset to `CameraSettings` that `CameraSession.applySettings` sets before `startRunning`.
+
+2026-12-28 [white balance at start: stored calibration] claude — Re-applying a calibration at every start works with the public API. After `calibrateWhite()`, keep `wbGainR/G/B` from `currentSettingsSnapshot()` and the parameters from `currentProcessingParametersSnapshot()`. At start, pass `wbMode: .manual` and the gains in `initialSettings` of `open(configuration:)`, which are set before the first frame, and call `setProcessingParams(_:)` after `open()`. The first frames can lack the colour correction. `SettingsPersistence.load()` drops manual white balance on purpose, so the app must store the gains. This was read from the code, not run.
+
+2026-12-28 [tap-to-sample: coordinates] claude — `calibrateWhite(whitePoint:at:)` takes a point as fractions of the delivered frame. The uncorrected image that is sampled and the delivered image are written at the same pixel position by the same kernel (`yuvGradedFused`), after the crop and the mirroring, so no conversion exists that could be wrong. `CalibrationSample.region(around:in:)` is the only place that turns a point into pixels. The engine and an app that draws the square both call it. `calibrateWhite(whitePoint:)` stays in `CameraEngineProtocol`, and calls the new method without a point.
+
+2026-12-28 [tap-to-sample: three faults] claude — Reading the code showed three faults that an off-centre patch would have met. (1) The sampler held a texture without its pixel buffer, so the pool could give the buffer to a later frame while it was read, and the frame's time was published separately. `MetalPipeline.NaturalTap` now holds the texture, the buffer and the time together. (2) After a timeout, the wait for a new frame carried on with the old one. White calibration now throws the cause `noFreshFrame`, and black calibration `MetalError.noFrameAvailable`. (3) The hardware gains came from `grayWorldDeviceWhiteBalanceGains`, which describes the middle of the frame. With a point, the gains are now corrected on the patch itself, in at most 8 settings, until it is within 2% of neutral. Without a point there is one setting, as before.
+
+2026-12-29 [tap-to-sample: every patch is accepted] claude — `calibrateWhite` measures and applies any patch, also a dark, clipped or coloured one, with or without a point. The owner decided this: the operator sees the result and cancels a bad one. The refusal of a patch below 20% brightness, which v2.2.0 has, is removed. A black or clipped patch cannot produce an illegal value: `grayWorldGains` floors each channel at 0.0001, limits each step to a factor of 1.19 and clamps every gain to 1...`maxWhiteBalanceGain`; `whiteBalanceResidual` floors each linear channel at 0.0001, so a channel is multiplied by at most 9,560. `EngineError.whiteBalanceCalibrationFailed` carries a `cause` beside the English `reason`: `noFreshFrame`, or `invalidPoint` when a coordinate is not a number. This changes the case's associated values; the Flutter adapter's switch was adapted.
+
+2026-12-28 [tap-to-sample: cancel] claude — `whiteBalanceSnapshot()` and `restoreWhiteBalance(_:)` were added for the Cancel button. `currentSettingsSnapshot()` and `updateSettings` could not do it safely: settings are merged, so an unset white balance mode cannot be written back; `updateSettings` switches the correction off when it returns to automatic, so the order of the two calls matters; and with `.locked` only the device knows the gains. Gains held by `.locked` come back as `.manual` with the same values. A calibration that throws, or is cancelled by a close or an interruption, now restores what was in force; before, it returned white balance to automatic, which switched off an earlier calibration. That goes back one call only, so after an unconfirmed tap an app restores the snapshot it took when calibration was started. During a calibration both calls throw `calibrationInProgress`; there is no public way to cancel one, so an app waits for the call to end and then restores. A restore suspends for up to 400 ms while the camera applies the gains. The two calibrations, the snapshot, another restore and `updateSettings` with a white balance field are refused with the same error until it returns; otherwise a quick new calibration would keep the cancelled gains as its starting point, and the restore would write into the middle of it.
+
+2026-12-29 [tap-to-sample: calibrated flag] claude — The engine keeps `isWhiteBalanceCalibrated` as its own value. `enableWhiteBalance()` used to infer it from a colour-cast factor other than 1, but a sample with three equal channels gives exactly 1, 1, 1. The camera's 8-bit chroma has no value for exactly grey, so a real sample is always a little off; the flag does not depend on that. `WhiteBalanceSnapshot` carries the flag, so a restore to the time before the first calibration takes it back. Factors that an app or the stored settings bring in count as calibrated when any of them, or the white level, differs from 1.
+
+2026-12-29 [tap-to-sample: iPad proof] claude — On the iPad (A16), the colour that `calibrateWhite` reports equals the mean of the reported square in the delivered frame it names, within 0.48 of 255 levels at all 47 measured points. The mean was computed on the Mac by separate code (`scripts/check_white_calibration.py` in Barreleye Recorder) from the frame that a subscriber stored. The tolerance is 0.6 levels, because rounding the delivered frame to 8 bits moves a mean by up to 0.5.
+
+Three errors are ruled out. *Wrong place:* the square mirrored left-right or up-down, swapped in x and y, or moved to the centre differs by 2.9 levels or more at every point away from the centre. *Corrected picture:* in a second calibration at the same 47 points, the corrected frame differs from the sample by 52 to 230 levels. *Older frame:* the frame before differs by more than 1.8 levels at all points but 1440 none and 1080 corner-left-top.
+
+Cancel after two taps was run 13 times and brought back what was in force before each time: identical gains and correction from a calibration, automatic mode and the same correction from automatic white balance. At crop 1080 the camera's gains were 1.2451, 1.0000, 2.6694 before, 1.2676, 1.0000, 2.6609 after the second tap, and 1.2451, 1.0000, 2.6694 after Cancel. In five of the runs the second tap was on a nearly black square, with 1 to 26 levels per colour. It was accepted with gains between 1 and 2.68 and a white level of up to 1,620, and Cancel undid it.
+
+Not proven with the real camera: a saturated square, because the brightest one in the dim room had 235 to 239 levels per colour (a test with a simulated camera covers it), and the way from a finger to the point (the four-colour card check in Barreleye's `Labs/WhiteCalibration/README.md` covers it).
+
+"Sample" is the second sample, in levels. "Before" and "after" are the largest differences of the first and second sample from the stored frames. "Wrong square" is the smallest difference that a wrong square would have given, and "frame before" the difference that an older frame would have given. In the points "none" and "centre" the wrong squares are the same place.
+
+| Crop | Point | x, y, side | Sample R G B | Before | After | Wrong square | Frame before |
+|---|---|---|---|---|---|---|---|
+| 1440 | none | 698, 698, 44 | 52.4 54.7 47.3 | 0.17 | 0.20 | - | 1.75 |
+| 1440 | centre | 698, 698, 44 | 67.8 67.8 69.7 | 0.07 | 0.16 | - | 7.04 |
+| 1440 | corner-left-top | 0, 0, 44 | 169.1 172.9 172.7 | 0.15 | 0.21 | 67.71 | 14.01 |
+| 1440 | corner-right-top | 1396, 0, 44 | 104.8 106.0 105.4 | 0.21 | 0.17 | 43.52 | 3.72 |
+| 1440 | corner-left-bottom | 0, 1396, 44 | 41.4 43.0 46.0 | 0.05 | 0.09 | 23.02 | 5.70 |
+| 1440 | corner-right-bottom | 1396, 1396, 44 | 145.7 144.6 143.9 | 0.08 | 0.15 | 32.23 | 4.37 |
+| 1440 | lit-1 | 1388, 8, 44 | 107.3 108.3 112.0 | 0.35 | 0.14 | 22.72 | 9.85 |
+| 1440 | lit-2 | 68, 8, 44 | 116.6 116.5 118.9 | 0.11 | 0.06 | 26.17 | 3.13 |
+| 1440 | lit-3 | 1328, 1388, 44 | 109.0 109.4 111.5 | 0.13 | 0.16 | 23.36 | 11.59 |
+| 1440 | lit-4 | 8, 1268, 44 | 180.3 181.0 181.4 | 0.06 | 0.07 | 72.04 | 13.20 |
+| 1440 | lit-5 | 1388, 728, 44 | 109.4 111.1 104.8 | 0.08 | 0.05 | 7.34 | 3.70 |
+| 1440 | lit-6 | 668, 1328, 44 | 133.6 134.3 129.1 | 0.10 | 0.20 | 15.21 | 9.88 |
+| 1440 | lit-7 | 668, 68, 44 | 184.3 185.4 187.1 | 0.17 | 0.09 | 47.72 | 16.76 |
+| 1080 | none | 523, 523, 33 | 46.0 49.7 41.1 | 0.13 | 0.15 | - | 7.86 |
+| 1080 | centre | 523, 523, 33 | 65.9 65.1 62.3 | 0.14 | 0.10 | - | 7.23 |
+| 1080 | corner-left-top | 0, 0, 33 | 60.0 54.4 64.5 | 0.21 | 0.16 | 11.48 | 1.20 |
+| 1080 | corner-right-top | 1047, 0, 33 | 142.4 144.5 143.5 | 0.07 | 0.08 | 81.66 | 21.66 |
+| 1080 | corner-left-bottom | 0, 1047, 33 | 194.5 192.0 192.6 | 0.25 | 0.16 | 98.33 | 24.28 |
+| 1080 | corner-right-bottom | 1047, 1047, 33 | 54.6 47.3 53.4 | 0.30 | 0.15 | 11.40 | 14.37 |
+| 1080 | lit-1 | 1041, 6, 33 | 118.4 121.6 119.2 | 0.09 | 0.04 | 62.33 | 11.19 |
+| 1080 | lit-2 | 6, 996, 33 | 133.9 129.7 134.4 | 0.21 | 0.11 | 39.50 | 23.02 |
+| 1080 | lit-3 | 96, 6, 33 | 86.0 87.4 89.0 | 0.15 | 0.05 | 23.36 | 3.02 |
+| 1080 | lit-4 | 771, 951, 33 | 160.1 163.7 162.8 | 0.25 | 0.14 | 43.36 | 23.07 |
+| 1080 | lit-5 | 546, 51, 33 | 106.0 106.8 109.0 | 0.19 | 0.10 | 23.78 | 3.89 |
+| 1080 | lit-6 | 6, 546, 33 | 82.1 84.6 85.4 | 0.24 | 0.12 | 18.07 | 19.31 |
+| 1080 | lit-7 | 366, 906, 33 | 144.9 145.7 148.2 | 0.32 | 0.18 | 7.30 | 15.56 |
+| 540 | none | 261, 261, 17 | 9.4 10.1 7.2 | 0.24 | 0.12 | - | 20.05 |
+| 540 | centre | 261, 261, 17 | 27.8 29.6 33.2 | 0.15 | 0.15 | - | 17.92 |
+| 540 | corner-left-top | 0, 0, 17 | 27.0 23.8 23.8 | 0.17 | 0.14 | 4.43 | 7.67 |
+| 540 | corner-right-top | 523, 0, 17 | 76.3 77.4 80.8 | 0.15 | 0.17 | 15.19 | 30.06 |
+| 540 | corner-left-bottom | 0, 523, 17 | 29.0 28.1 27.1 | 0.41 | 0.21 | 11.49 | 82.07 |
+| 540 | corner-right-bottom | 523, 523, 17 | 32.7 27.5 37.0 | 0.21 | 0.12 | 3.65 | 25.90 |
+| 540 | lit-1 | 25, 385, 17 | 26.4 25.7 25.0 | 0.44 | 0.24 | 5.22 | 74.81 |
+| 540 | lit-2 | 227, 2, 17 | 71.2 70.1 71.7 | 0.37 | 0.40 | 37.04 | 24.96 |
+| 540 | lit-3 | 205, 70, 17 | 30.3 29.6 29.3 | 0.26 | 0.11 | 7.45 | 88.11 |
+| 540 | lit-4 | 70, 340, 17 | 97.8 96.6 97.7 | 0.32 | 0.39 | 38.90 | 18.51 |
+| 512 | none | 248, 248, 16 | 26.5 26.8 21.8 | 0.48 | 0.42 | - | 8.45 |
+| 512 | centre | 248, 248, 16 | 31.2 28.9 29.9 | 0.36 | 0.07 | - | 14.38 |
+| 512 | corner-left-top | 0, 0, 16 | 26.4 24.8 21.2 | 0.07 | 0.12 | 9.13 | 10.22 |
+| 512 | corner-right-top | 496, 0, 16 | 23.2 23.6 24.1 | 0.09 | 0.17 | 5.92 | 29.88 |
+| 512 | corner-left-bottom | 0, 496, 16 | 53.7 54.3 53.3 | 0.21 | 0.11 | 35.74 | 8.04 |
+| 512 | corner-right-bottom | 496, 496, 16 | 29.6 27.9 27.9 | 0.15 | 0.16 | 2.96 | 22.75 |
+| 512 | lit-1 | 24, 386, 16 | 28.5 26.1 27.3 | 0.31 | 0.07 | 3.46 | 74.99 |
+| 512 | lit-2 | 194, 2, 16 | 40.5 41.8 39.7 | 0.26 | 0.26 | 14.56 | 49.68 |
+| 512 | lit-3 | 66, 322, 16 | 102.1 100.7 123.2 | 0.10 | 0.19 | 59.30 | 89.72 |
+| 512 | lit-4 | 216, 66, 16 | 107.8 108.8 107.8 | 0.18 | 0.29 | 31.90 | 66.83 |
+| 512 | lit-5 | 24, 344, 16 | 109.0 110.2 106.7 | 0.17 | 0.31 | 41.18 | 77.43 |
+
+2026-12-29 [photo quality: manual exposure] claude — `OpenConfiguration.photoQualityPrioritization` now defaults to `.speed`, by the owner's decision, because at 4032x3024 only `.speed` keeps a manual shutter and ISO in `captureNaturalPicture`. On the iPad (A16) in a dim room, photos at 4032x3024 with `.balanced` and `.quality` replaced both values at every one of four levels: 30.29 ms at ISO 752 became 40 ms at ISO 500, and 0.25 ms at ISO 752 became 10 ms at ISO 20. A photo took 0.7 s instead of 0.08 s. With `.speed` the photos kept the values. At 3840x2160 (60 fps) and 1920x1080 (240 fps) all three qualities kept them, because those formats support no higher photo quality. Darkness was made with a shorter shutter, not with less light; a bright scene was not measured. The file's exposure and ISO are written from the camera's settings and not from the photo, so the file does not show the replacement; the log line `[natural] photo taken with` does. The test and its table are in Barreleye Recorder, `Labs/PhotoQuality/README.md`.
+
 <!-- new entries go above this line; keep the stage header last -->

@@ -95,6 +95,8 @@ public init(
 ```swift
 var finiteNanoseconds: Int64? {
 let seconds = CMTimeGetSeconds(self)
+⋮----
+var timestampNanoseconds: Int64 {
 ```
 
 ## File: CameraKit/Sources/CameraKit/CalibrationCompute.swift
@@ -123,6 +125,10 @@ let m = min(newR, min(newG, newB))
 private static func capLogRatio(_ ratio: Float, cap: Float) -> Float {
 let logR = log2(max(ratio, 1e-6))
 let cappedLog = max(-cap, min(cap, logR))
+⋮----
+static func isNearlyNeutral(_ sample: RgbSample) -> Bool {
+let high = max(sample.r, sample.g, sample.b)
+let low = min(sample.r, sample.g, sample.b)
 ⋮----
 static func srgbToLinear(_ c: Double) -> Double {
 ⋮----
@@ -186,7 +192,49 @@ public let converged: Bool
 ⋮----
 public let iterations: Int
 ⋮----
-public init(before: RgbSample, after: RgbSample, converged: Bool, iterations: Int) {
+public let sample: CalibrationSample?
+⋮----
+public init(
+⋮----
+public struct WhiteBalanceSnapshot: Sendable, Hashable {
+⋮----
+public let gains: WhiteBalanceGains?
+⋮----
+public let chroma: RgbSample
+public let isChromaEnabled: Bool
+⋮----
+public let whitePointLevel: Double
+public let isWhitePointEnabled: Bool
+⋮----
+let isCalibrated: Bool
+⋮----
+init(gains: WhiteBalanceGains?, processing: ProcessingParameters, isCalibrated: Bool) {
+⋮----
+func applied(to processing: ProcessingParameters) -> ProcessingParameters {
+var next = processing
+⋮----
+public struct CalibrationSample: Sendable, Hashable {
+⋮----
+public let region: Rect
+⋮----
+public let imageSize: Size
+⋮----
+public let beforeTimestampNs: Int64
+⋮----
+public let afterTimestampNs: Int64
+⋮----
+public init(region: Rect, imageSize: Size, beforeTimestampNs: Int64, afterTimestampNs: Int64) {
+⋮----
+public var normalizedRegion: CGRect {
+let width = Double(imageSize.width)
+let height = Double(imageSize.height)
+⋮----
+public static func region(around point: CGPoint?, in imageSize: Size) -> Rect {
+let side = min(
+⋮----
+func origin(_ fraction: CGFloat?, _ length: Int) -> Int {
+let fraction = fraction.flatMap { $0.isFinite ? min(max(Double($0), 0), 1) : nil } ?? 0.5
+let start = (fraction * Double(length) - Double(side) / 2).rounded(.down)
 ```
 
 ## File: CameraKit/Sources/CameraKit/CameraEngine+Lifecycle.swift
@@ -220,9 +268,11 @@ func _setRecoveryBudgetsForTest(maxQuick: Int, maxFullRestarts: Int) {
 ⋮----
 func _markOpenForTest() {
 ⋮----
-func _installPipelineForTest(captureSize: Size) throws {
+func _installPipelineForTest(
 ⋮----
 let pipeline = try MetalPipeline(
+⋮----
+let session = CameraSession()
 ⋮----
 func _teardownForRecoveryForTest() async {
 ⋮----
@@ -302,6 +352,12 @@ private var currentProcessing: ProcessingParameters?
 ⋮----
 private var calibrationTask: Task<CalibrationResult, Error>?
 ⋮----
+private var isRestoringWhiteBalance = false
+⋮----
+private var isWhiteBalanceBusy: Bool { calibrationTask != nil || isRestoringWhiteBalance }
+⋮----
+private var isWhiteBalanceCalibrated = false
+⋮----
 private var lastBlackPointDebug: BlackPointDebug?
 private nonisolated let frameResultContinuationBox =
 ⋮----
@@ -352,7 +408,7 @@ let _metalPipeline = Mailbox<MetalPipeline>()
 ⋮----
 private var nextFrameNumber: UInt64 = 0
 ⋮----
-private let deviceSnapshotMailbox = Mailbox<DeviceStateSnapshot>()
+private let deviceReportMailbox = Mailbox<DeviceReport>()
 ⋮----
 private var snapshotForwardTask: Task<Void, Never>?
 ⋮----
@@ -520,6 +576,8 @@ public nonisolated func lockedPixels(stream: StreamId) -> PixelHandle? {
 ⋮----
 public func setProcessingParams(_ params: ProcessingParameters) async {
 ⋮----
+let previous = currentProcessing ?? .identity
+⋮----
 let toSave = params
 ⋮----
 private func validateCropRegion(_ rect: Rect, captureSize: Size) throws {
@@ -569,8 +627,6 @@ let y = evenDown((res.height - h) / 2)
 ⋮----
 static func validateRequestedResolution(_ size: Size?, supportedSizes: [Size]) throws {
 ⋮----
-func sampleCenterPatchOnNatural() async throws -> RgbSample {
-⋮----
 func _activeFormatSizeForTest() async throws -> Size {
 ⋮----
 func _activeFrameRateRangeForTest() async throws -> (minFps: Double, maxFps: Double) {
@@ -594,40 +650,64 @@ func setWBPreset(_ preset: WhiteBalancePreset) async throws {
 ⋮----
 let tApply: CMTime
 ⋮----
-func applyManualGainsAndAwait(_ gains: WhiteBalanceGains) async throws {
+func applyManualGainsAndAwait(
 ⋮----
-func awaitNaturalAfter(_ pts: CMTime) async {
+private func naturalTap(
 ⋮----
-let targetNs = Int64(CMTimeGetSeconds(pts) * 1_000_000_000)
+private func nextNaturalTap(of pipeline: MetalPipeline) async throws -> MetalPipeline.NaturalTap {
+⋮----
 let deadline = ContinuousClock.now + .seconds(1)
-⋮----
-func awaitNaturalRefresh() async {
-⋮----
-let seed = pipeline.latestNaturalPTSNs.load(ordering: .acquiring)
 ⋮----
 func awaitAESettled() async {
 ⋮----
 public func calibrateWhite(whitePoint: Bool = true) async throws -> CalibrationResult {
 ⋮----
+public func calibrateWhite(
+⋮----
 let task = Task<CalibrationResult, Error> { [self] in
 ⋮----
-let before = try await sampleCenterPatchOnNatural()
+let region = CalibrationSample.region(around: samplePoint, in: pipeline.outputSize)
+var previous: WhiteBalanceSnapshot?
 ⋮----
-let beforeMeanGamma = (before.r + before.g + before.b) / 3.0
+let beforeTap = try await nextNaturalTap(of: pipeline)
+let before = try await pipeline.samplePatch(region, of: beforeTap)
 ⋮----
 let maxGain = try await maxWhiteBalanceGain()
+⋮----
 let raw = try await freshGrayWorldDeviceWBGains()
 ⋮----
-let gains = WhiteBalanceGains(
+var gains = WhiteBalanceGains(
+⋮----
+var tap = try await applyManualGainsAndAwait(gains, of: pipeline)
+var iterations = 1
+⋮----
+let patch = try await pipeline.samplePatch(region, of: tap)
+⋮----
+let next = CalibrationCompute.grayWorldGains(sample: patch, current: gains, maxGain: maxGain)
 ⋮----
 var manual = CameraSettings()
 ⋮----
-let after = try await sampleCenterPatchOnNatural()
+let afterTap = try await nextNaturalTap(of: pipeline)
+let after = try await pipeline.samplePatch(region, of: afterTap)
 ⋮----
 let residual = CalibrationCompute.whiteBalanceResidual(whiteSample: after)
 var proc = currentProcessing ?? .identity
 ⋮----
-var auto = CameraSettings()
+public func whiteBalanceSnapshot() async throws -> WhiteBalanceSnapshot {
+⋮----
+private func currentWhiteBalance() async throws -> WhiteBalanceSnapshot {
+⋮----
+let processing = currentProcessing ?? .identity
+let isCalibrated = isWhiteBalanceCalibrated
+⋮----
+let maxGain = await device.maxWhiteBalanceGain
+func supported(_ gain: Double) -> Float { min(maxGain, max(1, Float(gain))) }
+⋮----
+public func restoreWhiteBalance(_ state: WhiteBalanceSnapshot) async throws {
+⋮----
+private func applyWhiteBalance(_ state: WhiteBalanceSnapshot) async throws {
+⋮----
+var settings = CameraSettings()
 ⋮----
 public func calibrateBlack() async throws -> BlackPointDebug {
 ⋮----
@@ -640,8 +720,6 @@ let keptFraction =
 var next = currentProcessing ?? .identity
 ⋮----
 private var isWhiteBalanceLocked: Bool {
-⋮----
-private var isWhiteBalanceCalibrated: Bool {
 ⋮----
 public func enableWhiteBalance() async throws {
 ⋮----
@@ -813,14 +891,14 @@ func armWatchdogs() {
 ⋮----
 let token = sessionToken.load(ordering: .acquiring)
 ⋮----
-/// Mirrors every device KVO snapshot into `deviceSnapshotMailbox`.
+/// Mirrors every device KVO snapshot into `deviceReportMailbox`.
 ⋮----
-/// Lets the nonisolated MetalPipeline completion handler build per-frame
-/// `CameraFrameMetadata` without an actor hop. No early-return path: forwarding
-/// continues across recovery (the device — and its KVO stream — persist).
+/// Lets the MetalPipeline build per-frame `CameraFrameMetadata` on the delivery
+/// queue without an actor hop. No early-return path: forwarding continues across
+/// recovery (the device — and its KVO stream — persist).
 private func startSnapshotForwarder(device: any CaptureDeviceProviding) {
 ⋮----
-let mailbox = deviceSnapshotMailbox
+let mailbox = deviceReportMailbox
 ⋮----
 private func startAEMonitor(device: any CaptureDeviceProviding) {
 ⋮----
@@ -915,9 +993,79 @@ public let focusState: FocusState
 public let wbState: WhiteBalanceState
 public let exposureState: ExposureState
 ⋮----
+private let exposureDurationNs: UInt32
+private let exposureGain: Float
+private let exposureExifISO: Float
+private let report: DeviceReport?
+⋮----
+public var exposure: FrameExposure? {
+⋮----
+public var device: DeviceReading? { report?.reading }
+⋮----
 public init(
 ⋮----
-init(snapshot: DeviceStateSnapshot) {
+init(exposure: FrameExposure?, report: DeviceReport?) {
+⋮----
+private init(
+⋮----
+public struct FrameExposure: Sendable, Hashable {
+⋮----
+public let durationNs: Int64
+⋮----
+public let gain: Float?
+⋮----
+public let exifISO: Float
+⋮----
+public init(durationNs: Int64, gain: Float?, exifISO: Float) {
+⋮----
+init?(sampleBuffer: CMSampleBuffer) {
+⋮----
+let sensor = CMSampleBufferGetImageBuffer(sampleBuffer)
+⋮----
+var gain: Double?
+⋮----
+private enum SensorKey {
+nonisolated(unsafe) static let dictionary = "MetadataDictionary" as CFString
+nonisolated(unsafe) static let exposureTime = "ExposureTime" as CFString
+nonisolated(unsafe) static let analogGain = "AGC" as CFString
+nonisolated(unsafe) static let digitalGain = "sensorDGain" as CFString
+nonisolated(unsafe) static let processorGain = "ispDGain" as CFString
+nonisolated(unsafe) static let processorGainExpansion = "ispDGainRangeExpansionFactor" as CFString
+⋮----
+private struct Attachment {
+private let dictionary: CFDictionary
+⋮----
+init?(_ value: CFTypeRef?) {
+⋮----
+private func value(_ key: CFString) -> AnyObject? {
+⋮----
+func number(_ key: CFString) -> Double? { (value(key) as? NSNumber)?.doubleValue }
+func firstNumber(_ key: CFString) -> Double? {
+⋮----
+public struct DeviceReading: Sendable, Hashable {
+⋮----
+public let reportedNs: Int64
+public let exposureDurationNs: Int64
+public let iso: Float
+⋮----
+public let lensPosition: Float
+public let whiteBalanceGains: WhiteBalanceGains
+⋮----
+public let isExposureLocked: Bool
+public let isFocusLocked: Bool
+public let isWhiteBalanceLocked: Bool
+⋮----
+final class DeviceReport: Sendable, Hashable {
+let reading: DeviceReading
+let focusState: FocusState
+let wbState: WhiteBalanceState
+let exposureState: ExposureState
+⋮----
+init(
+⋮----
+convenience init(_ snapshot: DeviceStateSnapshot) {
+⋮----
+func hash(into hasher: inout Hasher) {
 ⋮----
 public enum FocusState: String, Sendable, Hashable {
 ⋮----
@@ -970,8 +1118,6 @@ let f = DateFormatter()
 
 ## File: CameraKit/Sources/CameraKit/CameraSession.swift
 ```swift
-final class CameraSession: @unchecked Sendable {
-⋮----
 let sessionQueue: DispatchQueue
 ⋮----
 private(set) var device: (any CaptureDeviceProviding)?
@@ -986,11 +1132,11 @@ enum SessionEvent: Sendable {
 ⋮----
 var onSessionEvent: (@Sendable (SessionEvent) -> Void)?
 ⋮----
-init() {
+func _setDeviceForTest(_ device: any CaptureDeviceProviding) { self.device = device }
 ⋮----
 private(set) var lockedFps: Int = Constants.frameRateTargetFPS
 ⋮----
-private(set) var photoQualityPrioritization: PhotoQualityPrioritization = .balanced
+private(set) var photoQualityPrioritization: PhotoQualityPrioritization = .speed
 ⋮----
 func configure(
 ⋮----
@@ -1187,6 +1333,8 @@ public var whitePointEnabled: Bool
 ⋮----
 public static let identity = ProcessingParameters()
 ⋮----
+var hasWhiteBalanceFactors: Bool {
+⋮----
 private enum CodingKeys: String, CodingKey {
 ⋮----
 public init(from decoder: any Decoder) throws {
@@ -1246,11 +1394,15 @@ func setVideoFrameDurationRange(
 ⋮----
 func snapshotStream() -> AsyncStream<DeviceStateSnapshot>
 ⋮----
+func readSnapshot() async -> DeviceStateSnapshot?
+⋮----
 func installKVOIngest() async
 ⋮----
 func cancelKVO() async
 ⋮----
 func dumpAllFormats() async -> [String]
+⋮----
+public func readSnapshot() async -> DeviceStateSnapshot? { await lastSnapshot }
 ⋮----
 public var supportedFrameRates: [FrameRateRange] {
 ⋮----
@@ -1266,7 +1418,13 @@ public let isAdjustingExposure: Bool
 public let isAdjustingFocus: Bool
 ⋮----
 public let isAdjustingWhiteBalance: Bool
+⋮----
+public let isExposureLocked: Bool
+public let isFocusLocked: Bool
+public let isWhiteBalanceLocked: Bool
 public let systemPressureLevel: SystemPressureLevel
+⋮----
+public let readNs: Int64
 ⋮----
 public init(
 ⋮----
@@ -1374,6 +1532,8 @@ private var ingestTask: Task<Void, Never>?
 ⋮----
 var lastSnapshot: DeviceStateSnapshot? { _lastSnapshot }
 ⋮----
+func readSnapshot() -> DeviceStateSnapshot? { DeviceKVOObserver.snapshot(avDevice: avDevice) }
+⋮----
 nonisolated func snapshotStream() -> AsyncStream<DeviceStateSnapshot> {
 ⋮----
 func installKVOIngest() {
@@ -1471,9 +1631,11 @@ static let blackPointMaxSampleGamma: Double = 0.3
 ⋮----
 static let blackPointMinKeptFraction: Double = 0.4
 ⋮----
-static let whiteFieldMinSampleGamma: Double = 0.2
-⋮----
 static let wbGrayWorldLogCap: Float = 0.25
+⋮----
+static let wbPatchNeutralSpread: Double = 0.02
+⋮----
+static let wbPatchMaxIterations: Int = 8
 ⋮----
 static let frameLatencyBudgetMs: Int = 33
 ⋮----
@@ -1542,6 +1704,8 @@ public let isFatal: Bool
 public init(code: ErrorCode, message: String, isFatal: Bool) {
 ⋮----
 public enum EngineError: Error, Sendable {
+⋮----
+public enum WhiteBalanceCalibrationFailure: String, Sendable, Hashable, CaseIterable {
 ⋮----
 public var errorDescription: String? { message }
 ⋮----
@@ -1637,6 +1801,7 @@ fileprivate var tokens: Tokens?
 static func makeStreamFromObservations(
 ⋮----
 let observer = DeviceKVOObserver()
+⋮----
 let stream = AsyncStream<DeviceStateSnapshot>(
 ⋮----
 let box = Tokens()
@@ -1648,6 +1813,8 @@ nonisolated(unsafe) let device = avDevice
 static func snapshot(avDevice d: AVCaptureDevice) -> DeviceStateSnapshot {
 ⋮----
 let ns = d.exposureDuration.finiteNanoseconds ?? 0
+⋮----
+let gains = d.deviceWhiteBalanceGains
 ```
 
 ## File: CameraKit/Sources/CameraKit/Mailbox.swift
@@ -1737,11 +1904,19 @@ private let trackerSize: Size
 ⋮----
 var resolvedTrackerSize: Size { trackerSize }
 ⋮----
-private let _latestNaturalTex16F = Mailbox<MTLTexture>()
+private let _latestNaturalTap = Mailbox<NaturalTap>()
 private let _latestProcessedTex16F = Mailbox<MTLTexture>()
 private let _latestTrackerTex = Mailbox<MTLTexture>()
 ⋮----
-var latestNaturalTex16F: MTLTexture? { _latestNaturalTex16F.latest }
+struct NaturalTap: @unchecked Sendable {
+let texture: MTLTexture
+⋮----
+let buffer: CVPixelBuffer?
+⋮----
+let timestampNs: Int64
+⋮----
+var latestNaturalTap: NaturalTap? { _latestNaturalTap.latest }
+var latestNaturalTex16F: MTLTexture? { latestNaturalTap?.texture }
 var latestProcessedTex16F: MTLTexture? { _latestProcessedTex16F.latest }
 ⋮----
 var latestTrackerTex: MTLTexture? { _latestTrackerTex.latest }
@@ -1755,8 +1930,6 @@ private let _latestTrackerBuffer = Mailbox<CVPixelBuffer>()
 ⋮----
 var latestProcessedBuffer: CVPixelBuffer? { _latestProcessedBuffer.latest }
 var latestTrackerBuffer: CVPixelBuffer? { _latestTrackerBuffer.latest }
-⋮----
-let latestNaturalPTSNs: ManagedAtomic<Int64> = ManagedAtomic(0)
 ⋮----
 private let trackerLanczos: MPSImageLanczosScale
 ⋮----
@@ -1772,7 +1945,7 @@ private let gpuProfileCount = ManagedAtomic<Int64>(0)
 ⋮----
 let consumers: ConsumerRegistry
 ⋮----
-private let deviceSnapshot: Mailbox<DeviceStateSnapshot>
+private let deviceReport: Mailbox<DeviceReport>
 ⋮----
 private let commandQueue: MTLCommandQueue
 ⋮----
@@ -1875,8 +2048,12 @@ let groups5 = MTLSize(
 let logFirstAfterGate = logNextCommit
 ⋮----
 let captureTime = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+⋮----
+let frameMeta = CameraFrameMetadata(
+⋮----
 let fn = frameNumber
-let naturalBufForCompletion = naturalPair?.buffer
+let naturalTap = naturalPair.map {
+⋮----
 let trackerBuf = trackerPair?.buffer
 let trackerTex = trackerPair?.texture
 let consumers = self.consumers
@@ -1908,11 +2085,7 @@ let rec = self.isRecording.load(ordering: .acquiring)
 // carries a PixelHandle lease that locks the pool buffer until the
 // consumer releases it (the holdable lease, §4.1). Both lanes share
 // `fn` (the cross-lane correlation index) and `tsNs`.
-let tsNs = Int64(CMTimeGetSeconds(captureTime) * 1_000_000_000)
-// frame-metadata-signals: build typed convergence metadata from the
-// latest device KVO snapshot. `nil` before the first snapshot →
-// all-unknown → `settled == false` (fail-safe: never seed pre-snapshot).
-let frameMeta =
+let tsNs = captureTime.timestampNanoseconds
 ⋮----
 // Tracker only when produced (a subscriber existed at dequeue time).
 ⋮----
@@ -1923,12 +2096,10 @@ let frameMeta =
 // intermediate for calibration/diagnostic sampling — never delivered
 // (remove-natural-lane). `captureImage` reads the processed BGRA8 buffer
 // mailbox; `captureNaturalPicture` converts on demand via `renderStill`.
-// Natural tap (opt C): stored + PTS-advanced ONLY when it was written this
-// frame (a calibration is armed). Retain its pool buffer here until GPU
-// completion so the write target isn't recycled mid-render.
-⋮----
-let captureNs = Int64(CMTimeGetSeconds(captureTime) * 1_000_000_000)
-var cur = self.latestNaturalPTSNs.load(ordering: .relaxed)
+// Natural tap (opt C): stored ONLY when it was written this frame (a
+// calibration is armed). Capturing it here also keeps its pool buffer from
+// being recycled mid-render. An out-of-order completion (rare across Metal
+// queues) must not replace a newer frame.
 ⋮----
 func renderStill(pixelBuffer: CVPixelBuffer) async throws -> CVPixelBuffer {
 ⋮----
@@ -1952,11 +2123,9 @@ let baseShorter = min(
 let curShorter = min(captureSize.width, captureSize.height)
 let scaled = Int(
 ⋮----
-private func dispatchCenterPatch(on tex: MTLTexture) async throws -> RgbSample {
-⋮----
-let patchSize = Self.scaledCenterPatchSize(captureSize: outputSize)
-let texW = tex.width
-let texH = tex.height
+func samplePatch(_ region: Rect, of tap: NaturalTap) async throws -> RgbSample {
+let tex = tap.texture
+let patchSize = region.width
 ⋮----
 var uniform = PatchUniform(
 ⋮----
@@ -2450,6 +2619,12 @@ private var continuation: CheckedContinuation<CVPixelBuffer, Error>?
 func capture(
 ⋮----
 func photoOutput(
+⋮----
+static func exposureText(_ metadata: [String: Any]) -> String {
+let exif = metadata[kCGImagePropertyExifDictionary as String] as? [String: Any]
+let seconds = (exif?[kCGImagePropertyExifExposureTime as String] as? NSNumber)?.doubleValue
+let isos = exif?[kCGImagePropertyExifISOSpeedRatings as String] as? [NSNumber]
+let exposureNs = seconds.map { "\(Int64(($0 * 1e9).rounded()))" } ?? "?"
 ⋮----
 var avQualityPrioritization: AVCapturePhotoOutput.QualityPrioritization {
 ```

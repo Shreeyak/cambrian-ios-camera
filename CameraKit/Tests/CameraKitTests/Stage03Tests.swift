@@ -2,6 +2,7 @@ import AVFoundation
 import CoreMedia
 import Foundation
 import Testing
+import os
 
 @testable import CameraKit
 
@@ -289,6 +290,19 @@ final class FakeKVODevice: NSObject, @unchecked Sendable {
 final class FakeCaptureDeviceProviding: CaptureDeviceProviding, @unchecked Sendable {
     var stubbedSnapshot: DeviceStateSnapshot?
     var lastLockedLensPosition: Float?
+    /// What the camera would set for the middle of its picture, and uses in automatic white balance.
+    let grayWorld: WhiteBalanceGains
+    // The gains in force. A test that renders frames reads them from another thread.
+    let gains: OSAllocatedUnfairLock<WhiteBalanceGains>
+    /// Called with the replaced gains when new ones are locked; returns the time of the first frame with the new ones.
+    ///
+    /// Without it the camera confirms nothing, as when the real one misses its deadline.
+    var confirmGains: (@Sendable (WhiteBalanceGains) async -> CMTime)?
+
+    init(grayWorld: WhiteBalanceGains = WhiteBalanceGains(red: 1, green: 1, blue: 1)) {
+        self.grayWorld = grayWorld
+        gains = OSAllocatedUnfairLock(initialState: grayWorld)
+    }
 
     var uniqueID: String { "fake.device" }
     var activeFormatSize: Size { Size(width: 1280, height: 960) }
@@ -316,19 +330,20 @@ final class FakeCaptureDeviceProviding: CaptureDeviceProviding, @unchecked Senda
     func setContinuousAutoExposure() async throws {}
     func setFocusModeLocked(lensPosition: Float) async throws { lastLockedLensPosition = lensPosition }
     func setContinuousAutoFocus() async throws {}
-    func setWhiteBalanceModeLocked(gains: WhiteBalanceGains) async throws {}
-    func setContinuousAutoWhiteBalance() async throws {}
+    func setWhiteBalanceModeLocked(gains: WhiteBalanceGains) async throws { set(gains) }
+    func setContinuousAutoWhiteBalance() async throws { set(grayWorld) }
     func setWhiteBalanceLocked() async throws {}
     func setWhiteBalanceModeLockedToPresetAwaitingApply(_ preset: WhiteBalancePreset) async -> CMTime { .invalid }
-    func setWhiteBalanceModeLockedToGainsAwaitingApply(_ gains: WhiteBalanceGains) async -> CMTime { .invalid }
+    func setWhiteBalanceModeLockedToGainsAwaitingApply(_ gains: WhiteBalanceGains) async -> CMTime {
+        let replaced = currentDeviceWBGains
+        set(gains)
+        return await confirmGains?(replaced) ?? .invalid
+    }
     func awaitAESettled() async {}
 
-    var currentDeviceWBGains: WhiteBalanceGains {
-        WhiteBalanceGains(red: 1.0, green: 1.0, blue: 1.0)
-    }
-    var grayWorldDeviceWBGains: WhiteBalanceGains {
-        WhiteBalanceGains(red: 1.0, green: 1.0, blue: 1.0)
-    }
+    var currentDeviceWBGains: WhiteBalanceGains { gains.withLock { $0 } }
+    var grayWorldDeviceWBGains: WhiteBalanceGains { grayWorld }
+    private func set(_ new: WhiteBalanceGains) { gains.withLock { $0 = new } }
     func awaitWBSettled() async {}
 
     func setZoomFactor(_ factor: Double) async throws {}

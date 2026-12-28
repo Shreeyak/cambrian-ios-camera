@@ -29,6 +29,28 @@ placeholder.
 - **THEN** `CameraFrameMetadata.settled` is `true`
 - **AND** if any one has not converged, `settled` is `false`
 
+### Requirement: The camera's values on every frame
+
+`CameraFrameMetadata` SHALL carry the camera's values on every delivered `Frame`,
+without a switch: `exposure`, the exposure time and amplification that the camera
+wrote on that frame's buffer, and `device`, the newest reading of the camera device
+when the frame arrived (exposure time, ISO, lens position, white-balance gains,
+whether each setting is locked, and when the values were read). The two SHALL stay
+separate, so that a device value is never presented as a value of the frame. The
+device SHALL be read when it announces a change and at least every 10th frame, off
+the delivery queue. Attaching the values SHALL NOT allocate memory for each frame.
+
+#### Scenario: The buffer carries no exposure
+
+- **WHEN** a frame's buffer has no exposure attachment
+- **THEN** `exposure` is `nil`, whatever `device` holds
+
+#### Scenario: A locked camera
+
+- **WHEN** exposure, focus and white balance are locked and nothing changes
+- **THEN** the values in `device` are equal on every frame
+- **AND** `reportedNs` advances, which shows that they were read again
+
 ### Requirement: Decision data is typed, not untyped
 
 Any datum a consumer makes a control decision on SHALL be a typed member of
@@ -47,8 +69,8 @@ The ~3 Hz `frameResultStream` SHALL carry a JSON diagnostics payload of heavywei
 debug-only sensor detail (e.g. AF status detail, WB settling progress, full AE
 state) forwarded from the camera library. This payload SHALL NOT be used for control
 decisions. The former `ProcessingMetadata` grade parameters
-(brightness/contrast/saturation/gamma/cropRegion/white-balance gains) SHALL be
-carried here, not as per-frame typed metadata.
+(brightness/contrast/saturation/gamma/cropRegion) SHALL be carried here, not as
+per-frame typed metadata.
 
 #### Scenario: Grade params are not per-frame typed metadata
 
