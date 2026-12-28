@@ -67,7 +67,7 @@ struct WBNormalizationGatingTests {
 /// WB defaulting to auto, and assert chroma starts DISABLED — the §5.3 hole-closer
 /// (a stale persisted chroma must not apply in auto WB). Device-only (real `open()`),
 /// serialized; the app's real persisted processing is preserved and restored.
-@Suite("WBRestoreGateDeviceTests", .serialized)
+@Suite("WBRestoreGateDeviceTests", .serialized, .usesCamera)
 struct WBRestoreGateDeviceTests {
     @Test func persistedChromaStartsDisabledWhenWBAuto() async throws {
         let saved = SettingsPersistence.loadProcessing()
