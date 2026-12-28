@@ -14,6 +14,8 @@ buildServer.json
 # Xcode-side Package.resolved (under ios_example_app/.../xcshareddata/swiftpm/)
 # is NOT ignored — it pins the app's deps and should be committed.
 /Package.resolved
+# The Flutter plugin's package is a library too; its resolution is generated on build.
+/flutter/ios/cambrian_ios_camera/Package.resolved
 
 # Persistent xcodebuild logs from scripts/{build,test}-summary.sh
 .build-logs/
