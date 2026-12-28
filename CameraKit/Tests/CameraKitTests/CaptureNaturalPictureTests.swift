@@ -21,10 +21,12 @@ struct CaptureNaturalPictureTests {
 
     // MARK: - Photo-quality prioritization (CAMERAKIT-REQUESTS #2)
 
-    /// `OpenConfiguration.photoQualityPrioritization` defaults to `.balanced`, so
-    /// existing consumers keep today's behavior.
-    @Test func photoQualityDefaultsToBalanced() {
-        #expect(OpenConfiguration().photoQualityPrioritization == .balanced)
+    /// `OpenConfiguration.photoQualityPrioritization` defaults to `.quality`.
+    ///
+    /// The ISP still is a deliberate, on-dwell capture (a scan tile), so the full
+    /// still-processing budget is the right default trade against capture latency.
+    @Test func photoQualityDefaultsToQuality() {
+        #expect(OpenConfiguration().photoQualityPrioritization == .quality)
     }
 
     /// `StillPhotoCapture.makeSettings(quality:)` maps each CameraKit quality to the

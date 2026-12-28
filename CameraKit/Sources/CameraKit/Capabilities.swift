@@ -197,11 +197,15 @@ public struct OpenConfiguration: Sendable, Hashable {
     /// ISP still-photo quality/latency trade-off for `captureNaturalPicture` /
     /// `captureNaturalPictureBuffer` (the `AVCapturePhotoOutput` one-shot).
     ///
-    /// Defaults to `.balanced` (unchanged behavior). `.quality` spends the full ISP
-    /// still-processing budget (better deblur/fusion) at higher capture latency —
-    /// worthwhile for a stationary subject captured on dwell (e.g. a microscope
-    /// stage). `captureImage` reads the latest processed frame and is unaffected.
-    /// See `PhotoQualityPrioritization`.
+    /// Defaults to `.quality` — the still is a deliberate, on-dwell capture (a
+    /// scan tile, a microscope stage), so the full ISP still-processing budget
+    /// (deblur/fusion) is the right trade against capture latency. `captureImage`
+    /// reads the latest processed frame and is unaffected.
+    ///
+    /// Note: this is inert on iPad — no format on the iPad rear camera reports
+    /// `isHighPhotoQualitySupported`, so all three levels produce the same image
+    /// (measured across all ~40 formats). It is honored on hardware that does
+    /// support it (e.g. iPhone Pro). See `PhotoQualityPrioritization`.
     public var photoQualityPrioritization: PhotoQualityPrioritization
 
     public init(
@@ -213,7 +217,7 @@ public struct OpenConfiguration: Sendable, Hashable {
         initialSettings: CameraSettings? = nil,
         trackerHeight: Int? = nil,
         captureOrientationAngleDeg: CGFloat = 0,  // 0 = landscape-right
-        photoQualityPrioritization: PhotoQualityPrioritization = .balanced
+        photoQualityPrioritization: PhotoQualityPrioritization = .quality
     ) {
         self.cameraId = cameraId
         self.captureResolution = captureResolution
@@ -231,10 +235,10 @@ public struct OpenConfiguration: Sendable, Hashable {
 
 /// ISP still-photo quality/latency trade-off.
 ///
-/// Maps 1:1 to `AVCapturePhotoOutput.QualityPrioritization`. `.balanced` (default)
-/// keeps the native-camera behavior; `.quality` spends the
-/// full ISP still-processing budget (better deblur/fusion) at higher capture
-/// latency; `.speed` minimizes latency. Applies to the natural still capture
+/// Maps 1:1 to `AVCapturePhotoOutput.QualityPrioritization`. `.quality` (default)
+/// spends the full ISP still-processing budget (better deblur/fusion) at higher
+/// capture latency; `.balanced` keeps the native-camera behavior; `.speed`
+/// minimizes latency. Applies to the natural still capture
 /// (`captureNaturalPicture` / `captureNaturalPictureBuffer`); `captureImage` reads
 /// the latest processed frame and is unaffected.
 public enum PhotoQualityPrioritization: String, Sendable, Hashable {

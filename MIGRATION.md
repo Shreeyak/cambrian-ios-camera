@@ -185,7 +185,8 @@ None of these are required to migrate, but they arrived in this window:
   IOSurface-backed BGRA8 `PixelHandle` (Swift) — no disk write. Exposed on
   `CameraEngineProtocol` in v2.1.0.
 - **`photoQualityPrioritization`** on `OpenConfiguration` — `.speed` / `.balanced`
-  / `.quality` (default `.balanced`). See the note below before relying on it.
+  / `.quality` (default `.quality`; `.balanced` up to v2.2.0). See the note below
+  before relying on it.
 - **Full `LocalizedError` conformance** across all error types.
 
 ---
