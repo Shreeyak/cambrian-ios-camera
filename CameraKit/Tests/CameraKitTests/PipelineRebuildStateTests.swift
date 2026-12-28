@@ -36,34 +36,13 @@ private func preservingPersistedProcessing(
     try result.get()
 }
 
-/// Opens the live camera, retrying when another suite holds it.
-///
-/// Swift Testing runs suites in parallel and only one capture session can own the
-/// camera, so a first-frame timeout here means contention, not a defect. An
-/// interruption event from the timed-out session can arrive after `open` closed the
-/// engine and mark it open again, so the retry closes it first.
-func openLiveCameraForTest(
-    _ engine: CameraEngine, configuration: OpenConfiguration = OpenConfiguration()
-) async throws -> SessionCapabilities {
-    for _ in 0..<15 {
-        do {
-            return try await engine.open(configuration: configuration)
-        } catch EngineError.sessionLifecycleTimeout {
-            try await Task.sleep(for: .seconds(1))
-            await engine.close()
-        } catch EngineError.alreadyOpen {
-            await engine.close()
-        }
-    }
-    return try await engine.open(configuration: configuration)
-}
-
 /// A crop change builds a new `MetalPipeline`; the engine's grade and frame
 /// numbering must survive it.
 ///
 /// Runs the real `setCropRegion` / `setCropEnabled` against a camera-less engine
-/// and checks rendered pixels, not the engine's own mirror of the parameters.
-@Suite("PipelineRebuildStateTests", .serialized, .progressLogged)
+/// and checks rendered pixels, not the engine's own mirror of the parameters. It takes
+/// the camera lock because it overwrites the persisted processing parameters.
+@Suite("PipelineRebuildStateTests", .serialized, .progressLogged, .usesCamera)
 struct PipelineRebuildStateTests {
 
     private static let captureSize = Size(width: 256, height: 192)
@@ -134,18 +113,87 @@ struct PipelineRebuildStateTests {
         }
         #expect(indices == [0, 1, 2, 3, 4])
     }
+
+    /// With no capture device, `setResolution` fails at the device reconfigure.
+    @Test("a failed resolution change leaves the previous pipeline working")
+    func failedResolutionChangeRestoresPipeline() async throws {
+        let engine = try await makeEngine()
+        let crop = Rect(x: 32, y: 16, width: 128, height: 96)
+        try await engine.setCropRegion(crop)
+        let before = try #require(await engine.metalPipeline)
+
+        await #expect(throws: EngineError.self) {
+            try await engine.setResolution(size: Size(width: 128, height: 96))
+        }
+
+        let after = try #require(await engine.metalPipeline)
+        #expect(after === before)
+        #expect(after.captureSize == Self.captureSize)
+        #expect(await engine.isGateOpen)
+        _ = try renderSolidPixel(after)
+        #expect(after.frameNumber == 1)
+        try await engine.setCropEnabled(false)
+        #expect(try #require(await engine.metalPipeline).frameNumber == 1)
+        await engine.close()
+    }
 }
 
 /// `setResolution` reconfigures the capture device, so its rebuild needs the live
 /// camera.
-@Suite("PipelineRebuildStateDeviceTests", .serialized, .progressLogged)
+@Suite("PipelineRebuildStateDeviceTests", .serialized, .progressLogged, .usesCamera)
 struct PipelineRebuildStateDeviceTests {
+
+    /// Reads frames until `count` of them satisfy `matches`; returns every index seen.
+    private func indices(
+        _ stream: some AsyncSequence<Frame, any Error>, until count: Int,
+        matches: (Frame) -> Bool
+    ) async throws -> [UInt64] {
+        var seen: [UInt64] = []
+        var matched = 0
+        for try await frame in stream {
+            seen.append(frame.index)
+            if matches(frame) { matched += 1 }
+            if matched == count { break }
+        }
+        return seen
+    }
+
+    @Test("a resolution change does not restart Frame.index", arguments: [false, true])
+    func resolutionChangeKeepsFrameIndexMonotonic(overlapping: Bool) async throws {
+        let engine = CameraEngine(initialPhase: .active)
+        let caps = try await engine.open()
+        let sizes = caps.supportedSizes.filter { $0 != caps.activeCaptureResolution }
+        let target = try #require(sizes.last)
+        let other = try #require(sizes.dropLast().last)
+        let before = try await indices(
+            await engine.consumers.subscribe(stream: .primary, buffering: .latestWins),
+            until: 10
+        ) { _ in true }
+
+        if overlapping {
+            async let first: Void = engine.setResolution(size: other)
+            async let second: Void = engine.setResolution(size: target)
+            _ = try await (first, second)
+        } else {
+            try await engine.setResolution(size: target)
+        }
+
+        let live = try #require(await engine.metalPipeline).captureSize
+        #expect(try await engine._activeFormatSizeForTest() == live)
+        let after = try await indices(
+            await engine.consumers.subscribe(stream: .primary, buffering: .latestWins),
+            until: 5
+        ) { $0.pixels.width == live.width }
+        let all = before + after
+        #expect(zip(all, all.dropFirst()).allSatisfy { $0 < $1 }, "indices: \(all)")
+        await engine.close()
+    }
 
     @Test("resolution and crop changes keep the grade on the live pipeline")
     func liveRebuildsKeepGrade() async throws {
         try await preservingPersistedProcessing(writes: nonIdentityGrade) {
             let engine = CameraEngine(initialPhase: .active)
-            let caps = try await openLiveCameraForTest(engine)
+            let caps = try await engine.open()
             await engine.setProcessingParams(nonIdentityGrade)
             let opened = try #require(await engine.metalPipeline)
 

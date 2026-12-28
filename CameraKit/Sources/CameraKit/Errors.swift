@@ -222,7 +222,7 @@ extension RecordingError: LocalizedError {
         case .cancelledByPause:
             return "Recording was cancelled because the app was backgrounded."
         case .cancelledByReconfiguration:
-            return "Recording was cancelled because the camera was reconfigured or closed while it was starting."
+            return "Recording ended because the camera was reconfigured or closed."
         case .missingFileExtension(let name):
             return "The recording filename \"\(name)\" has no extension — use a name ending in .mp4."
         case .unsupportedVideoFormat(let ext):
@@ -286,11 +286,14 @@ public enum RecordingError: Error, Sendable {
     case finalizeTimeout
     case finalizeFailed(reason: String)
     case cancelledByPause
-    /// A crop or resolution change, or a close, replaced the pipeline while
-    /// `startRecording` was still starting the writer.
+    /// A crop change, a resolution change, a close or a recovery teardown ended the
+    /// recording.
     ///
-    /// Thrown only from `startRecording`. The same change made after the recording
-    /// has started ends it through `recordingStateStream()` instead.
+    /// `startRecording` throws it when the change lands while the writer is starting; no
+    /// file is kept. `stopRecording` throws it when the change has already ended a
+    /// running recording; the finished file was delivered by `.idle(lastUri:)` on
+    /// `recordingStateStream()`. After a close, `stopRecording` throws
+    /// `EngineError.notOpen` instead.
     case cancelledByReconfiguration
     /// The output filename carried no extension; the format cannot be inferred.
     ///

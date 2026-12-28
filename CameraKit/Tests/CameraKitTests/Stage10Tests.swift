@@ -51,6 +51,8 @@ actor FakeAssetWriter: AssetWriting {
     var _status: AVAssetWriter.Status = .unknown
     var _err: Error?
     var finishHangsUntil: ContinuousClock.Instant?
+    /// While true, `finishWriting` does not return unless the writer is cancelled.
+    var finishHeld = false
     var startedSessionAt: CMTime?
     var markedFinished = false
     var cancelled = false
@@ -63,6 +65,7 @@ actor FakeAssetWriter: AssetWriting {
     func finishWriting() async {
         // Preserve .failed as terminal — don't overwrite with cancelled/completed.
         guard _status != .failed else { return }
+        while finishHeld && !cancelled { try? await Task.sleep(for: .milliseconds(5)) }
         if let deadline = finishHangsUntil {
             while ContinuousClock.now < deadline && !cancelled {
                 try? await Task.sleep(for: .milliseconds(20))
@@ -78,6 +81,8 @@ actor FakeAssetWriter: AssetWriting {
     }
     func setStatus(_ s: AVAssetWriter.Status, error: Error? = nil) { _status = s; _err = error }
     func setFinishHang(until: ContinuousClock.Instant) { finishHangsUntil = until }
+    func holdFinish() { finishHeld = true }
+    func releaseFinish() { finishHeld = false }
 }
 
 actor FakeAdaptor: AssetWriterPixelBufferAdapting {

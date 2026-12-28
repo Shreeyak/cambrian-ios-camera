@@ -222,6 +222,14 @@ func _markOpenForTest() {
 ⋮----
 func _installPipelineForTest(captureSize: Size) throws {
 ⋮----
+let pipeline = try MetalPipeline(
+⋮----
+func _teardownForRecoveryForTest() async {
+⋮----
+var _recordingStopWaitersForTest: Int { lifecycleTestHook?.recordingStopWaiters ?? 0 }
+⋮----
+func _setRecordingPublisherForTest(
+⋮----
 var _currentStateForTest: SessionState { stateMachine.current }
 ⋮----
 var _currentPhaseForTest: AppLifecyclePhase { currentPhase }
@@ -267,6 +275,8 @@ var parkArmed = false
 var parked = false
 ⋮----
 var parkRelease: CheckedContinuation<Void, Never>?
+⋮----
+var recordingStopWaiters = 0
 ⋮----
 var cameraSession: CameraSession?
 var captureDelegate: CaptureDelegate?
@@ -338,7 +348,9 @@ nonisolated let submissionGate: ManagedAtomic<Bool> = ManagedAtomic(true)
 ⋮----
 nonisolated let sessionToken: ManagedAtomic<UInt64> = ManagedAtomic(0)
 ⋮----
-private let _metalPipeline = Mailbox<MetalPipeline>()
+let _metalPipeline = Mailbox<MetalPipeline>()
+⋮----
+private var nextFrameNumber: UInt64 = 0
 ⋮----
 private let deviceSnapshotMailbox = Mailbox<DeviceStateSnapshot>()
 ⋮----
@@ -409,7 +421,9 @@ let delivered = await awaitFirstFrame(timeout: .seconds(timeoutS))
 ⋮----
 public func close() async {
 ⋮----
-private func teardown(preserveConsumers: Bool) async {
+func teardown(preserveConsumers: Bool) async {
+⋮----
+let session = cameraSession
 ⋮----
 public func stateStream() -> AsyncStream<SessionState> {
 ⋮----
@@ -451,6 +465,8 @@ func performRecoveryReopen(configuration: OpenConfiguration) async throws {
 let maxQuick = recoveryMaxRetriesOverride ?? Constants.recoveryQuickReopens
 let maxRestarts = maxFullRestartsOverride ?? Constants.maxFullRestarts
 ⋮----
+private var isAwaitingRecoveryReopen: Bool { isOpen && cameraSession == nil }
+⋮----
 static func fpsConstrainedExposureRange(
 ⋮----
 let ceilingNs = Int64(1_000_000_000 / max(1, lockedFps))
@@ -486,11 +502,11 @@ var g = p
 ⋮----
 public func setResolution(size: Size) async throws {
 ⋮----
-let outgoing = metalPipeline
+let pipeline = try makePipeline(captureSize: size)
 ⋮----
-let nextFrameNumber = outgoing.map(settledFrameNumber(of:)) ?? 0
+private func restorePipelineAfterFailedChange(on session: CameraSession) async {
 ⋮----
-let pipeline = try makePipeline(captureSize: size, firstFrameNumber: nextFrameNumber)
+private func resumeDelivery(on session: CameraSession) async {
 ⋮----
 public func dumpDeviceFormats() async -> [String] {
 ⋮----
@@ -522,8 +538,6 @@ let rect = configuredCrop ?? Self.centeredDefaultCrop(in: captureSize)
 ⋮----
 private func rebuildPipelineForCrop(_ rect: Rect?) async throws {
 ⋮----
-let nextFrameNumber = settledFrameNumber(of: pipeline)
-⋮----
 let newPipeline = try makePipeline(
 ⋮----
 private func makePipeline(
@@ -532,7 +546,7 @@ let pipeline = try MetalPipeline(
 ⋮----
 let err = CameraError(
 ⋮----
-private func settledFrameNumber(of pipeline: MetalPipeline) -> UInt64 {
+private func saveNextFrameNumber() {
 ⋮----
 private static func evenDown(_ v: Int) -> Int { v - (v % 2) }
 ⋮----
@@ -680,11 +694,15 @@ let snap = await session.device?.lastSnapshot
 var recording: Recording?
 ⋮----
 private var recordingStop: Task<String, Never>?
+⋮----
+private var recordingEndedByChange = false
 private nonisolated let recordingContinuationBox =
 ⋮----
 private let cachedRecordingStream = Mailbox<AsyncStream<RecordingState>>()
 ⋮----
 var assetWriterFactory: AssetWriterFactory = DefaultAssetWriterFactory.make
+⋮----
+var recordingPublisher: @Sendable (URL, PhotosDestination) async throws -> Void = {
 ⋮----
 public func recordingStateStream() -> AsyncStream<RecordingState> {
 ⋮----
@@ -1027,14 +1045,21 @@ private static func supportedFpsDescription(_ formatsAtSize: [AVCaptureDevice.Fo
 var seen: Set<String> = []
 let unique =
 ⋮----
-func reconfigureSize(_ size: Size) async throws {
+private func formatForReconfigure(
 ⋮----
-let currentInput = self.avSession.inputs
+let currentInput = avSession.inputs.compactMap { $0 as? AVCaptureDeviceInput }.first
 ⋮----
 let formatsAtSize = dev.formats.filter { fmt in
 let subType = CMFormatDescriptionGetMediaSubType(fmt.formatDescription)
 ⋮----
-let fpsCapable = formatsAtSize.filter { Self.formatSupportsFps($0, self.lockedFps) }
+let fpsCapable = formatsAtSize.filter { Self.formatSupportsFps($0, lockedFps) }
+⋮----
+func validateReconfigure(to size: Size) async throws {
+⋮----
+func reconfigureSize(_ size: Size) async throws {
+⋮----
+let dev: AVCaptureDevice
+let match: AVCaptureDevice.Format
 ⋮----
 private static func interruptionReasonName(_ raw: Int) -> String {
 ⋮----
