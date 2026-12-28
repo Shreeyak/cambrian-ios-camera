@@ -2575,7 +2575,8 @@ public actor CameraEngine {
         recordingEndedByChange = false
         let start: RecordingStart
         do {
-            start = try await rec.start(options: options, captureSize: pipeline.captureSize)
+            // The writer's size must be the size of the buffers it is fed: the crop's.
+            start = try await rec.start(options: options, captureSize: pipeline.outputSize)
         } catch {
             // `recording` non-nil means active; a start that threw is not.
             if recording === rec { recording = nil }

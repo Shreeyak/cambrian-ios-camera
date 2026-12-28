@@ -909,7 +909,10 @@ final class MTKViewCoordinator: NSObject, MTKViewDelegate {
         self.label = label
         let device = MTLCreateSystemDefaultDevice()
         self.commandQueue = device?.makeCommandQueue()
-        self.scaler = device.map { MPSImageLanczosScale(device: $0) }
+        let scaler = device.map { MPSImageLanczosScale(device: $0) }
+        // The default edge mode reads pixels outside the frame as black, darkening the border.
+        scaler?.edgeMode = .clamp
+        self.scaler = scaler
     }
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
