@@ -220,6 +220,8 @@ func _setRecoveryBudgetsForTest(maxQuick: Int, maxFullRestarts: Int) {
 ⋮----
 func _markOpenForTest() {
 ⋮----
+func _installPipelineForTest(captureSize: Size) throws {
+⋮----
 var _currentStateForTest: SessionState { stateMachine.current }
 ⋮----
 var _currentPhaseForTest: AppLifecyclePhase { currentPhase }
@@ -374,9 +376,7 @@ let openOutputSize: Size?
 let openCropOrigin: (x: Int, y: Int)
 let openCrop: Rect?
 ⋮----
-let pipeline = try MetalPipeline(
-⋮----
-let err = CameraError(
+let pipeline = try makePipeline(
 ⋮----
 let gpu = Watchdog(kind: .gpu, clock: clock) { [weak self] fire in
 ⋮----
@@ -486,6 +486,10 @@ var g = p
 ⋮----
 public func setResolution(size: Size) async throws {
 ⋮----
+let nextFrameNumber = metalPipeline.map(settledFrameNumber(of:)) ?? 0
+⋮----
+let pipeline = try makePipeline(captureSize: size, firstFrameNumber: nextFrameNumber)
+⋮----
 public func dumpDeviceFormats() async -> [String] {
 ⋮----
 public nonisolated func currentProcessedTexture() -> (any MTLTexture)? {
@@ -516,7 +520,17 @@ let rect = configuredCrop ?? Self.centeredDefaultCrop(in: captureSize)
 ⋮----
 private func rebuildPipelineForCrop(
 ⋮----
-let newPipeline = try MetalPipeline(
+let nextFrameNumber = settledFrameNumber(of: pipeline)
+⋮----
+let newPipeline = try makePipeline(
+⋮----
+private func makePipeline(
+⋮----
+let pipeline = try MetalPipeline(
+⋮----
+let err = CameraError(
+⋮----
+private func settledFrameNumber(of pipeline: MetalPipeline) -> UInt64 {
 ⋮----
 private static func evenDown(_ v: Int) -> Int { v - (v % 2) }
 ⋮----
@@ -1712,7 +1726,7 @@ private let trackerLanczos: MPSImageLanczosScale
 ⋮----
 private let trackerNeedsResize: Bool
 ⋮----
-private var frameNumber: UInt64 = 0
+private(set) var frameNumber: UInt64
 ⋮----
 private static let gpuProfilingEnabled = false
 private static let gpuProfileWindow = 120

@@ -277,10 +277,11 @@ final class MetalPipeline: @unchecked Sendable {
     // false means a 1:1 blit copy (no resampling).
     private let trackerNeedsResize: Bool
 
-    /// Frame counter incremented per encode.
+    /// Frame counter incremented per encode; published as `Frame.index`.
     ///
-    /// Delivery-queue only.
-    private var frameNumber: UInt64 = 0
+    /// Written on the delivery queue only. The engine reads it once that queue has
+    /// settled, to seed a replacement pipeline's `firstFrameNumber`.
+    private(set) var frameNumber: UInt64
 
     // MARK: - linear-normalization-stage §7.1 — GPU-time profiler (temporary)
     //
@@ -417,6 +418,8 @@ final class MetalPipeline: @unchecked Sendable {
     ///   - gate: Shared `ManagedAtomic<Bool>` owned by `CameraEngine` (ADR-09).
     ///   - consumers: `ConsumerRegistry` owned by `CameraEngine`; used to publish
     ///     `FrameSet` values on the delivery queue.
+    ///   - firstFrameNumber: `Frame.index` of the first frame. A mid-session rebuild
+    ///     passes the replaced pipeline's next number so the index stays monotonic.
     /// - Throws: `MetalError.pipelineStateCompilation` if the Metal library or
     ///   kernel cannot be loaded, or if PSO compilation fails.
     init(
@@ -428,8 +431,10 @@ final class MetalPipeline: @unchecked Sendable {
         consumers: ConsumerRegistry,
         engineSessionToken: ManagedAtomic<UInt64>,
         deviceSnapshot: Mailbox<DeviceStateSnapshot>,
-        trackerHeight: Int? = nil
+        trackerHeight: Int? = nil,
+        firstFrameNumber: UInt64 = 0
     ) throws {
+        frameNumber = firstFrameNumber
         submissionGate = gate
         self.engineSessionToken = engineSessionToken
         self.consumers = consumers

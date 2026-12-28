@@ -1,4 +1,5 @@
 import Atomics
+import Metal
 
 // Test-only seams for `CameraEngine`, kept in one DEBUG-gated extension so the
 // scaffolding never ships in Release. Same-module extension: reaches the engine's
@@ -67,6 +68,26 @@ extension CameraEngine {
         // pure state-machine tests pass/fail per-device. The revocation test
         // overrides this with `_setPermissionStatusForTest(.denied)` afterwards.
         permissionStatusProvider = { .authorized }
+    }
+
+    /// Test-only: give a camera-less engine a real pipeline and an unconfigured session.
+    ///
+    /// With no capture device, `CameraSession`'s device calls are no-ops, so
+    /// `setCropRegion`, `setCropEnabled`, `startRecording`, `stopRecording` and
+    /// `close` run their real code paths in a hosted test. `setResolution` runs up
+    /// to the device reconfigure, which throws.
+    func _installPipelineForTest(captureSize: Size) throws {
+        guard let device = MTLCreateSystemDefaultDevice() else {
+            throw MetalError.unsupportedFormat
+        }
+        metalPipeline = try MetalPipeline(
+            device: device,
+            captureSize: captureSize,
+            gate: submissionGate,
+            consumers: consumers,
+            engineSessionToken: sessionToken,
+            deviceSnapshot: Mailbox<DeviceStateSnapshot>())
+        cameraSession = CameraSession()
     }
 
     /// Test-only: read the state machine's current `SessionState` (stateStream only yields on publish).

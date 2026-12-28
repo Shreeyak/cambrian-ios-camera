@@ -375,10 +375,7 @@ public actor CameraEngine {
                 photoQualityPrioritization: configuration.photoQualityPrioritization)
         }
 
-        // 4. Metal pipeline — pass the shared submission gate (ADR-09).
-        guard let mtlDevice = MTLCreateSystemDefaultDevice() else {
-            throw EngineError.metal(MetalError.unsupportedFormat)
-        }
+        // 4. Metal pipeline.
         // Crop-on-open (camera-crop-config D3): separate crop *policy* (enabled vs
         // full-frame) from *geometry* so a later toggle/re-enable doesn't lose the
         // rect.
@@ -410,28 +407,8 @@ public actor CameraEngine {
         self.configuredCrop = openCrop
         self.cropEnabled = (openCrop != nil)
         currentTrackerHeight = configuration.trackerHeight
-        let pipeline = try MetalPipeline(
-            device: mtlDevice,
-            captureSize: captureSize,
-            outputSize: openOutputSize,
-            cropOrigin: openCropOrigin,
-            gate: submissionGate,
-            consumers: consumers,
-            engineSessionToken: sessionToken,
-            deviceSnapshot: deviceSnapshotMailbox,
-            trackerHeight: currentTrackerHeight
-        )
-        pipeline.onMetalError = { [weak self] mErr in
-            Task { [weak self] in
-                let err = CameraError(
-                    code: .unknownError,
-                    message: "metal: \(mErr)",
-                    isFatal: false
-                )
-                await self?.publishErrorAsync(err)
-                await self?.recovery?.enterRecovery(error: err)
-            }
-        }
+        let pipeline = try makePipeline(
+            captureSize: captureSize, outputSize: openOutputSize, cropOrigin: openCropOrigin)
 
         // 5. Wire sample buffer → Metal encode.
         //    Closure runs on delivery queue (ADR-02); pipeline is @unchecked Sendable.
@@ -1101,34 +1078,13 @@ public actor CameraEngine {
         await drainSubmittedFrame()
 
         await session.stopRunningAsync()
+        let nextFrameNumber = metalPipeline.map(settledFrameNumber(of:)) ?? 0
         metalPipeline = nil
         _metalPipeline.store(nil)
 
         try await session.reconfigureSize(size)
 
-        guard let mtlDevice = MTLCreateSystemDefaultDevice() else {
-            throw EngineError.metal(MetalError.unsupportedFormat)
-        }
-        let pipeline = try MetalPipeline(
-            device: mtlDevice,
-            captureSize: size,
-            gate: submissionGate,
-            consumers: consumers,
-            engineSessionToken: sessionToken,
-            deviceSnapshot: deviceSnapshotMailbox,
-            trackerHeight: currentTrackerHeight
-        )
-        pipeline.onMetalError = { [weak self] mErr in
-            Task { [weak self] in
-                let err = CameraError(
-                    code: .unknownError,
-                    message: "metal: \(mErr)",
-                    isFatal: false
-                )
-                await self?.publishErrorAsync(err)
-                await self?.recovery?.enterRecovery(error: err)
-            }
-        }
+        let pipeline = try makePipeline(captureSize: size, firstFrameNumber: nextFrameNumber)
         metalPipeline = pipeline
         _metalPipeline.store(pipeline)
         // Seed preview mailboxes for the new pipeline so the lanes don't blank
@@ -1229,6 +1185,9 @@ public actor CameraEngine {
     ///
     /// The black point is part of the pre-grade normalization (linear light),
     /// derived statistically by `calibrateBlack()` from the raw natural lane.
+    ///
+    /// The parameters stay in effect across `setCropRegion`, `setCropEnabled` and
+    /// `setResolution`.
     public func setProcessingParams(_ params: ProcessingParameters) async {
         // Route through the mutex so the delivery-queue snapshot in encode() is always coherent.
         metalPipeline?.uniforms.withLock { storage in
@@ -1388,13 +1347,38 @@ public actor CameraEngine {
         submissionGate.store(false, ordering: .sequentiallyConsistent)
         await drainSubmittedFrame()
 
+        let nextFrameNumber = settledFrameNumber(of: pipeline)
         metalPipeline = nil
         _metalPipeline.store(nil)
 
+        let newPipeline = try makePipeline(
+            captureSize: captureSize, outputSize: outputSize, cropOrigin: cropOrigin,
+            firstFrameNumber: nextFrameNumber)
+        metalPipeline = newPipeline
+        _metalPipeline.store(newPipeline)
+        // Seed preview mailboxes so the lanes don't blank during the crop change
+        // (measurements 2026-05-20 §1, P2b).
+        newPipeline.seedPreviewMailboxes()
+
+        submissionGate.store(true, ordering: .sequentiallyConsistent)
+    }
+
+    /// Builds a `MetalPipeline` that carries the engine state a new one lacks.
+    ///
+    /// A new pipeline starts at the identity grade, so `currentProcessing` is written
+    /// into its uniforms here, before any caller can publish it to the delivery queue.
+    /// `open()`, `setResolution` and the crop rebuild all construct through this
+    /// function. `open()` then applies the persisted parameters on top.
+    private func makePipeline(
+        captureSize: Size,
+        outputSize: Size? = nil,
+        cropOrigin: (x: Int, y: Int) = (0, 0),
+        firstFrameNumber: UInt64 = 0
+    ) throws -> MetalPipeline {
         guard let mtlDevice = MTLCreateSystemDefaultDevice() else {
             throw EngineError.metal(MetalError.unsupportedFormat)
         }
-        let newPipeline = try MetalPipeline(
+        let pipeline = try MetalPipeline(
             device: mtlDevice,
             captureSize: captureSize,
             outputSize: outputSize,
@@ -1403,9 +1387,13 @@ public actor CameraEngine {
             consumers: consumers,
             engineSessionToken: sessionToken,
             deviceSnapshot: deviceSnapshotMailbox,
-            trackerHeight: currentTrackerHeight
+            trackerHeight: currentTrackerHeight,
+            firstFrameNumber: firstFrameNumber
         )
-        newPipeline.onMetalError = { [weak self] mErr in
+        if let currentProcessing {
+            pipeline.uniforms.withLock { $0.color = ColorUniform(currentProcessing) }
+        }
+        pipeline.onMetalError = { [weak self] mErr in
             Task { [weak self] in
                 let err = CameraError(
                     code: .unknownError,
@@ -1416,13 +1404,17 @@ public actor CameraEngine {
                 await self?.recovery?.enterRecovery(error: err)
             }
         }
-        metalPipeline = newPipeline
-        _metalPipeline.store(newPipeline)
-        // Seed preview mailboxes so the lanes don't blank during the crop change
-        // (measurements 2026-05-20 §1, P2b).
-        newPipeline.seedPreviewMailboxes()
+        return pipeline
+    }
 
-        submissionGate.store(true, ordering: .sequentiallyConsistent)
+    /// The frame number a replacement for `pipeline` continues from.
+    ///
+    /// `Frame.index` is monotonic within a session, and a rebuild does not end the
+    /// session. The gate must already be closed: the empty sync then waits out a
+    /// `renderFrame` that had passed the gate check, so the number is final.
+    private func settledFrameNumber(of pipeline: MetalPipeline) -> UInt64 {
+        deliveryQueue?.sync {}
+        return pipeline.frameNumber
     }
 
     /// Largest even integer `≤ v` (for non-negative `v`).

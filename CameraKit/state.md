@@ -1,3 +1,15 @@
+# state.md — Pipeline rebuild state (2026-12-28)
+
+- **Grade survives a rebuild.** `setCropRegion`, `setCropEnabled` and `setResolution`
+  replace the `MetalPipeline`. The replacement used to start at the identity grade
+  until the next `setProcessingParams`. All three construction sites now go through
+  `CameraEngine.makePipeline`, which applies the current `ProcessingParameters`.
+- **`Frame.index` survives a rebuild.** It used to restart at 0.
+- Tests: `PipelineRebuildStateTests` (rendered pixels, no camera) and
+  `PipelineRebuildStateDeviceTests` (live camera).
+
+---
+
 # state.md — Flutter monorepo restructure (2026-05-20)
 
 Repo restructured for two-personality (Swift SPM + Flutter plugin) shipping.
