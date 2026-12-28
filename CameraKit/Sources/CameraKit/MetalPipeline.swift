@@ -613,6 +613,8 @@ final class MetalPipeline: @unchecked Sendable {
 
         // 7. Pass-4 tracker: MPS Lanczos scaler (downscale path) + resize flag.
         trackerLanczos = MPSImageLanczosScale(device: device)
+        // The default edge mode reads pixels outside the frame as black, darkening the border.
+        trackerLanczos.edgeMode = .clamp
         trackerNeedsResize = (trackerSize != resolvedOutputSize)
 
     }
