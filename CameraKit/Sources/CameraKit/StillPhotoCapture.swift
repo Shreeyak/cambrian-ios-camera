@@ -22,7 +22,7 @@ final class StillPhotoCapture: NSObject, AVCapturePhotoCaptureDelegate, @uncheck
     ///
     /// Requests 420f to match the video format so `MetalPipeline.renderStill`
     /// consumes the buffer directly. Flash off; ISP quality prioritization from the
-    /// caller's `PhotoQualityPrioritization` (default `.balanced`, honoring device
+    /// caller's `PhotoQualityPrioritization` (default `.quality`, honoring device
     /// exposure). Does NOT set `maxPhotoDimensions` — photo dims default to the active
     /// format dims so `renderStill`'s 1:1 crop mapping holds.
     static func makeSettings(quality: PhotoQualityPrioritization) -> AVCapturePhotoSettings {
