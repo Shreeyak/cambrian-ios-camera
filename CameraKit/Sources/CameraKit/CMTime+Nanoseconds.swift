@@ -16,4 +16,14 @@ extension CMTime {
         guard seconds.isFinite else { return nil }
         return Int64(seconds * 1_000_000_000)
     }
+
+    /// A frame's capture time in whole nanoseconds, or 0 for a time that is not a number.
+    ///
+    /// Integer arithmetic throughout, so a timestamp that AVFoundation gives in nanoseconds arrives unchanged.
+    /// Every capture time that is delivered or compared goes through here: `Frame.timestampNs`, and the natural
+    /// tap's time against the one a calibration waits for.
+    var timestampNanoseconds: Int64 {
+        guard isNumeric else { return 0 }
+        return CMTimeConvertScale(self, timescale: 1_000_000_000, method: .roundTowardZero).value
+    }
 }

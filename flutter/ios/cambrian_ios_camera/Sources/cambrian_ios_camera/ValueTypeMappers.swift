@@ -411,7 +411,7 @@ extension Error {
                 pigeonCode = .calibrationFailed
                 message = reason
                 isFatal = false
-            case .whiteBalanceCalibrationFailed(let reason):
+            case .whiteBalanceCalibrationFailed(_, let reason):
                 pigeonCode = .calibrationFailed
                 message = reason
                 isFatal = false

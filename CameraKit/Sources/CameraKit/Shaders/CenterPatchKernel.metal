@@ -1,8 +1,8 @@
 #include <metal_stdlib>
 using namespace metal;
 
-// Stage 04 — center-patch sampler. One thread per pixel in the
-// CENTER_PATCH_SIZE_PX × CENTER_PATCH_SIZE_PX region centered on processedTex.
+// Stage 04 — patch sampler. One thread per pixel in the patchSize × patchSize
+// square of srcTex whose top-left pixel is (patchOriginX, patchOriginY).
 // Each thread writes (R, G, B) at the linear index `gid.y * patchSize + gid.x`
 // into three flat float buffers. CPU sorts + trimmed-means per channel.
 //
@@ -10,9 +10,9 @@ using namespace metal;
 // = (16, 16, 1). For patchSize = 96, dispatches 6×6 threadgroups.
 
 struct PatchUniform {
-    uint patchSize;     // CENTER_PATCH_SIZE_PX
-    uint patchOriginX;  // (texWidth  - patchSize) / 2
-    uint patchOriginY;  // (texHeight - patchSize) / 2
+    uint patchSize;     // at most CENTER_PATCH_SIZE_PX
+    uint patchOriginX;
+    uint patchOriginY;
 };
 
 kernel void centerPatchHistogram(texture2d<float, access::read> srcTex     [[texture(0)]],

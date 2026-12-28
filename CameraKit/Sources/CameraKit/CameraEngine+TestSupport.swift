@@ -76,7 +76,11 @@ extension CameraEngine {
     /// `setCropRegion`, `setCropEnabled`, `startRecording`, `stopRecording` and
     /// `close` run their real code paths in a hosted test. `setResolution` runs up
     /// to the device reconfigure, which throws. A second call stands in for a reopen.
-    func _installPipelineForTest(captureSize: Size) throws {
+    ///
+    /// With `camera`, the session's device calls go to that test double instead.
+    func _installPipelineForTest(
+        captureSize: Size, camera: (any CaptureDeviceProviding)? = nil
+    ) throws {
         guard let device = MTLCreateSystemDefaultDevice() else {
             throw MetalError.unsupportedFormat
         }
@@ -86,10 +90,12 @@ extension CameraEngine {
             gate: submissionGate,
             consumers: consumers,
             engineSessionToken: sessionToken,
-            deviceSnapshot: Mailbox<DeviceStateSnapshot>())
+            deviceReport: Mailbox<DeviceReport>())
         metalPipeline = pipeline
         _metalPipeline.store(pipeline)
-        cameraSession = CameraSession()
+        let session = CameraSession()
+        if let camera { session._setDeviceForTest(camera) }
+        cameraSession = session
     }
 
     /// Test-only: the teardown half of a recovery reopen, without the reopen.

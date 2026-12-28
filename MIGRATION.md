@@ -185,23 +185,22 @@ None of these are required to migrate, but they arrived in this window:
   IOSurface-backed BGRA8 `PixelHandle` (Swift) — no disk write. Exposed on
   `CameraEngineProtocol` in v2.1.0.
 - **`photoQualityPrioritization`** on `OpenConfiguration` — `.speed` / `.balanced`
-  / `.quality` (default `.quality`; `.balanced` up to v2.2.0). See the note below
-  before relying on it.
+  / `.quality` (default `.speed`; `.balanced` up to v2.2.0). See the note below before
+  relying on it.
 - **Full `LocalizedError` conformance** across all error types.
 
 ---
 
 ## 4. Notes
 
-- **`photoQualityPrioritization` is a no-op on iPad (measured).** Whether
-  `.speed` / `.balanced` / `.quality` change anything depends on the active
-  format's `isHighPhotoQualitySupported`. On the iPad A16 rear camera **no format**
-  reports `true` for that flag (measured across all ~40 formats), so all three
-  levels produce the **same** image — the natural still is already at the format's
-  top quality tier (only the 4032×3024 format is `isHighestPhotoQualitySupported`,
-  and that's the one CameraKit selects). The knob is safe to set and honored on
-  hardware that supports it (e.g. iPhone Pro); just don't expect a visible change
-  on iPad.
+- **`photoQualityPrioritization` above `.speed` replaces a manual exposure time and ISO
+  at 4032×3024 (measured).** On the iPad (A16) in a dim room, every natural still taken
+  with `.balanced` or `.quality` had another exposure than the one that was set, for
+  example 10 ms at ISO 20 instead of 0.25 ms at ISO 752, and took 0.7 s instead of
+  0.08 s. With `.speed` the stills kept the set values. At 3840×2160 and 1920×1080 the
+  three levels gave the same exposure; only the 4032×3024 format reports
+  `isHighestPhotoQualitySupported`. The file's EXIF holds the values that were set, so it
+  does not show the replacement.
 - **Capture orientation is now owned in Metal.** Preview, tracker, recording,
   `captureImage`, and the natural still share one mirror, and the ISP one-shot is
   compensated for its 180° source rotation — so the natural still matches the
@@ -238,3 +237,26 @@ These land in the first release after `v2.2.0`.
 - **The colour grade and `Frame.index` continue across a crop or resolution change.**
   Previously the grade reset until the next `setProcessingParams`, and the index
   restarted at 0.
+- **Source-breaking: `EngineError.whiteBalanceCalibrationFailed(reason:)` is now
+  `whiteBalanceCalibrationFailed(cause:reason:)`.** Add the new value to every pattern
+  that binds it. `cause` is a `WhiteBalanceCalibrationFailure`, to choose a message by.
+  In Dart the error still arrives as `CameraErrorCode.calibrationFailed`.
+- **`calibrateWhite` accepts every patch.** Previously it threw for a patch below 20%
+  brightness. The gains stay within the camera's range and the correction stays finite,
+  but a dark or clipped patch gives a poor picture, so let the operator undo it.
+- **`calibrateWhite` throws the cause `.noFreshFrame` when no new frame arrives within
+  1 s**, and `calibrateBlack` throws `MetalError.noFrameAvailable`. Previously both read
+  the last frame they had.
+- **A calibration that fails or is interrupted brings back the previous white balance**,
+  with its correction. Previously it returned to automatic white balance.
+- **`photoQualityPrioritization` defaults to `.speed`**, previously `.balanced`. See the
+  notes above. Pass `.balanced` to keep the old behaviour.
+- **`Frame.timestampNs` is computed with integers.** A capture time that AVFoundation
+  gives in nanoseconds arrives unchanged; previously its last digits could differ.
+- **New: `calibrateWhite(whitePoint:at:)`** calibrates from a point the operator chose,
+  and `CalibrationResult.sample` reports the square that was read.
+- **New: `whiteBalanceSnapshot()` and `restoreWhiteBalance(_:)`** undo calibrations.
+  Until a restore returns, the calls that calibrate, read or change the white balance
+  throw `EngineError.calibrationInProgress`.
+- **New: `CameraFrameMetadata.exposure` and `.device`** give the exposure of the frame
+  itself and the newest reading of the camera's settings, with every frame.

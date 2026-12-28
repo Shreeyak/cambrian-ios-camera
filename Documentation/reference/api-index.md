@@ -18,6 +18,7 @@ in the table below to find its file.
 | `BlackPointChannelStats` | [calibration.md](calibration.md) |
 | `BlackPointDebug` | [calibration.md](calibration.md) |
 | `CalibrationResult` | [calibration.md](calibration.md) |
+| `CalibrationSample` | [calibration.md](calibration.md) |
 | `CameraEngine` | [camera-engine.md](camera-engine.md) |
 | `CameraEngineProtocol` | [camera-engine.md](camera-engine.md) |
 | `CameraError` | [errors.md](errors.md) |
@@ -29,11 +30,13 @@ in the table below to find its file.
 | `CameraSettings` | [camera-settings.md](camera-settings.md) |
 | `CaptureMetadata` | [frames.md](frames.md) |
 | `ConsumerRegistry` | [consumers.md](consumers.md) |
+| `DeviceReading` | [frames.md](frames.md) |
 | `EngineError` | [errors.md](errors.md) |
 | `ErrorCode` | [errors.md](errors.md) |
 | `ExposureState` | [frames.md](frames.md) |
 | `FocusState` | [frames.md](frames.md) |
 | `FrameDeliveryStats` | [frames.md](frames.md) |
+| `FrameExposure` | [frames.md](frames.md) |
 | `FrameRateRange` | [configuration.md](configuration.md) |
 | `FrameResult` | [frames.md](frames.md) |
 | `MetalError` | [errors.md](errors.md) |
@@ -55,9 +58,11 @@ in the table below to find its file.
 | `StillCaptureOutput` | [stills.md](stills.md) |
 | `StreamConfiguration` | [configuration.md](configuration.md) |
 | `StreamId` | [session-state.md](session-state.md) |
+| `WhiteBalanceCalibrationFailure` | [errors.md](errors.md) |
 | `WhiteBalanceGains` | [calibration.md](calibration.md) |
 | `WhiteBalanceMode` | [camera-settings.md](camera-settings.md) |
 | `WhiteBalancePreset` | [camera-settings.md](camera-settings.md) |
+| `WhiteBalanceSnapshot` | [calibration.md](calibration.md) |
 | `WhiteBalanceState` | [frames.md](frames.md) |
 
 ## SECTION: BY CLUSTER
@@ -67,12 +72,12 @@ in the table below to find its file.
 - [Configuration](configuration.md): `OpenConfiguration`, `SessionCapabilities`, `PhotoQualityPrioritization`, `FrameRateRange`, `StreamConfiguration`, `Size`, `Rect`
 - [Camera Settings](camera-settings.md): `CameraSettings`, `CameraMode`, `WhiteBalanceMode`, `WhiteBalancePreset`, `CameraPosition`
 - [Image Processing](image-processing.md): `ProcessingParameters`
-- [Calibration](calibration.md): `CalibrationResult`, `RgbSample`, `WhiteBalanceGains`, `BlackPointDebug`, `BlackPointChannelStats`
+- [Calibration](calibration.md): `CalibrationResult`, `CalibrationSample`, `WhiteBalanceSnapshot`, `RgbSample`, `WhiteBalanceGains`, `BlackPointDebug`, `BlackPointChannelStats`
 - [Recording](recording.md): `RecordingOptions`, `RecordingStart`, `RecordingState`, `PhotosDestination`
 - [Stills](stills.md): `StillCaptureOutput`
 - [Session State](session-state.md): `SessionState`, `StreamId`
-- [Frames](frames.md): `FrameResult`, `CameraFrameMetadata`, `FocusState`, `WhiteBalanceState`, `ExposureState`, `CaptureMetadata`, `ProcessingMetadata`, `FrameDeliveryStats`
-- [Errors](errors.md): `CameraError`, `ErrorCode`, `EngineError`, `MetalError`, `RecordingError`, `StillCaptureError`
+- [Frames](frames.md): `FrameResult`, `CameraFrameMetadata`, `FrameExposure`, `DeviceReading`, `FocusState`, `WhiteBalanceState`, `ExposureState`, `CaptureMetadata`, `ProcessingMetadata`, `FrameDeliveryStats`
+- [Errors](errors.md): `CameraError`, `ErrorCode`, `EngineError`, `WhiteBalanceCalibrationFailure`, `MetalError`, `RecordingError`, `StillCaptureError`
 - [Permissions](permissions.md): `CameraPermissionStatus`
 - [Consumers](consumers.md): `ConsumerRegistry`
 - [Logging](logging.md): `CameraKitLog`

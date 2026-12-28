@@ -8,12 +8,12 @@
 struct CalibrationResult
 ```
 
-Returned by `CameraEngine.calibrateWhite()`. Fields mirror the Pigeon contract's `CamCalibrationResult`.
+Returned by `CameraEngine.calibrateWhite()`. The first four fields mirror the Pigeon contract's `CamCalibrationResult`.
 
-### init(before:after:converged:iterations:)
+### init(before:after:converged:iterations:sample:)
 
 ```swift
-init(before: RgbSample, after: RgbSample, converged: Bool, iterations: Int)
+init(before: RgbSample, after: RgbSample, converged: Bool, iterations: Int, sample: CalibrationSample? = nil)
 ```
 
 ### after
@@ -22,7 +22,7 @@ init(before: RgbSample, after: RgbSample, converged: Bool, iterations: Int)
 let after: RgbSample
 ```
 
-RGB sample of the center patch *after* the calibration was applied.
+Colour of the sampled patch with the new hardware gains locked. Also measured on the uncorrected image: the colour-cast correction and the white point are computed from this value and are not included in it.
 
 ### before
 
@@ -30,7 +30,7 @@ RGB sample of the center patch *after* the calibration was applied.
 let before: RgbSample
 ```
 
-RGB sample of the center patch *before* the calibration was applied.
+Colour of the sampled patch *before* the calibration was applied. Measured on the uncorrected image, so an earlier calibration does not show in it.
 
 ### converged
 
@@ -38,7 +38,7 @@ RGB sample of the center patch *before* the calibration was applied.
 let converged: Bool
 ```
 
-Whether the algorithm converged. Always `true` for single-shot.
+Whether the hardware gains brought the sampled patch close to neutral. Always `true` for a calibration without a sample point.
 
 ### iterations
 
@@ -46,7 +46,129 @@ Whether the algorithm converged. Always `true` for single-shot.
 let iterations: Int
 ```
 
-Iteration count. Always `1` for single-shot.
+How many times the hardware gains were set. Always `1` for a calibration without a sample point.
+
+### sample
+
+```swift
+let sample: CalibrationSample?
+```
+
+Where and when the patch was read. `calibrateWhite` always sets it.
+
+## CalibrationSample
+
+*Struct*
+
+```swift
+struct CalibrationSample
+```
+
+The square of the image that a white calibration read, and the frames it read it from.
+
+### init(region:imageSize:beforeTimestampNs:afterTimestampNs:)
+
+```swift
+init(region: Rect, imageSize: Size, beforeTimestampNs: Int64, afterTimestampNs: Int64)
+```
+
+### afterTimestampNs
+
+```swift
+let afterTimestampNs: Int64
+```
+
+`Frame.timestampNs` of the frame behind `CalibrationResult.after`.
+
+### beforeTimestampNs
+
+```swift
+let beforeTimestampNs: Int64
+```
+
+`Frame.timestampNs` of the frame behind `CalibrationResult.before`.
+
+### imageSize
+
+```swift
+let imageSize: Size
+```
+
+Size of the delivered frame, in pixels.
+
+### normalizedRegion
+
+```swift
+var normalizedRegion: CGRect { get }
+```
+
+`region` as fractions of the image's width and height.
+
+### region
+
+```swift
+let region: Rect
+```
+
+The square, in pixels of the delivered frame, from its top-left corner.
+
+### region(around:in:)
+
+```swift
+static func region(around point: CGPoint?, in imageSize: Size) -> Rect
+```
+
+The square that a white calibration at `point` reads. `calibrateWhite(whitePoint:at:)` uses this function too, so an app can draw the square before the operator confirms it.
+
+- Parameters:
+- point: Centre of the square as fractions of the delivered frame, (0, 0) at its top-left corner and (1, 1) at its bottom-right one. Near an edge the square moves inwards until it fits. `nil`, or a coordinate that is not finite, is the centre.
+- imageSize: Size of the delivered frame, in pixels.
+
+## WhiteBalanceSnapshot
+
+*Struct*
+
+```swift
+struct WhiteBalanceSnapshot
+```
+
+The white balance in force at one moment: the hardware's and CameraKit's own correction. `CameraEngine.whiteBalanceSnapshot()` reads it and `CameraEngine.restoreWhiteBalance(_:)` brings it back, for an app that lets the operator cancel a calibration.
+
+### chroma
+
+```swift
+let chroma: RgbSample
+```
+
+Factors of the colour-cast correction, applied while `isChromaEnabled`.
+
+### gains
+
+```swift
+let gains: WhiteBalanceGains?
+```
+
+The locked hardware gains, or `nil` while the camera adjusts them by itself.
+
+### isChromaEnabled
+
+```swift
+let isChromaEnabled: Bool
+```
+
+### isWhitePointEnabled
+
+```swift
+let isWhitePointEnabled: Bool
+```
+
+### whitePointLevel
+
+```swift
+let whitePointLevel: Double
+```
+
+The brightness that becomes white, applied while `isWhitePointEnabled`.
 
 ## RgbSample
 

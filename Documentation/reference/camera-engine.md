@@ -68,7 +68,7 @@ Triggers the system Photos add-only prompt.
 func calibrateBlack() async throws -> BlackPointDebug
 ```
 
-Calibrates the linear black point from a dark-field readback (linear-normalization-stage). Reads back the centered sampled patch of the natural (pre-grade) lane — extracted on the GPU, so calibration never touches the full-frame CPU path — derives per-channel **linear** offsets (`mean + k·σ` over the near-black pixels), writes them into `ProcessingParameters.blackPoint{R,G,B}`, and enables the black point. The shader folds the offset into the normalization affine pre-grade. On failure the existing black point is left untouched. Same exclusive + abort-on-lifecycle contract as `calibrateWhite()`. Toggle the calibrated black point on/off without recalibrating via `enableBlackPoint()` / `disableBlackPoint()`; `clearBlackPoint()` discards it.
+Calibrates the linear black point from a dark-field readback (linear-normalization-stage). Reads back the centered sampled patch of the natural (pre-grade) lane — extracted on the GPU, so calibration never touches the full-frame CPU path — derives per-channel **linear** offsets (`mean + k·σ` over the near-black pixels), writes them into `ProcessingParameters.blackPoint{R,G,B}`, and enables the black point. The shader folds the offset into the normalization affine pre-grade. On failure the existing black point is left untouched. Throws `MetalError.noFrameAvailable` when the camera delivers no new frame within 1 s. Same exclusive + abort-on-lifecycle contract as `calibrateWhite()`. Toggle the calibrated black point on/off without recalibrating via `enableBlackPoint()` / `disableBlackPoint()`; `clearBlackPoint()` discards it.
 
 ### calibrateWhite(whitePoint:)
 
@@ -76,11 +76,23 @@ Calibrates the linear black point from a dark-field readback (linear-normalizati
 func calibrateWhite(whitePoint: Bool = true) async throws -> CalibrationResult
 ```
 
-Single-shot WB calibration. Switches WB to continuous auto so AVF's hardware statistics engine recomputes against the current scene, awaits convergence, reads the device's gray-world gains, clamps to `[1.0, maxGain]`, locks the device to those gains. Future iterative-loop port: see `docs/superpowers/plans/2026-05-15-wb-calibration-dart-port.md`. Concurrency contract:
+Calibrates white from the patch at the centre of the image. The same as `calibrateWhite(whitePoint:at:)` with no sample point.
 
-- **Exclusive**: a second `calibrate*()` while one is in flight throws `EngineError.calibrationInProgress`.
+### calibrateWhite(whitePoint:at:)
+
+```swift
+func calibrateWhite(whitePoint: Bool = true, at samplePoint: CGPoint?) async throws -> CalibrationResult
+```
+
+Calibrates white from one patch of the image. Locks the hardware white balance, then derives the colour-cast correction and the white point from the patch, and enables them. `CalibrationResult.sample` reports the square that was read; draw that square, not the point that was asked for. The hardware gains start from the camera's own gray-world gains, which it derives from the middle of the frame. With a sample point they are then adjusted until the patch itself is close to neutral, so that what lies in the middle of the frame does not decide the colour of a patch elsewhere. Every patch is accepted, also a dark, clipped or coloured one. The hardware gains stay within the camera's range and the correction stays finite, but the picture can be useless; let the operator bring back a `whiteBalanceSnapshot()`. Concurrency contract:
+
+- Parameters:
+- whitePoint: `true` maps the patch to white (brightfield); `false` only removes its colour cast.
+- samplePoint: Centre of the patch as fractions of the delivered frame, (0, 0) at its top-left corner and (1, 1) at its bottom-right one. The patch is moved inwards at an edge. `nil` is the centre of the image.
+- Throws: `EngineError.whiteBalanceCalibrationFailed(cause:reason:)`; its `cause` says whether no new frame arrived or the point is not a number. The white balance that was in force before this call, which can be that of an earlier, unconfirmed call, is then in force again.
+- **Exclusive**: throws `EngineError.calibrationInProgress` while another `calibrate*()` or a `restoreWhiteBalance(_:)` is in flight.
 - **Conflict guard**: `updateSettings(...)` touching white balance and `setResolution(...)` throw `.calibrationInProgress` while live.
-- **Abort on lifecycle**: `close()` and the `.interrupted` SessionState transition cancel the in-flight task. The task's catch path returns WB to `.auto` before propagating `CancellationError`.
+- **Abort on lifecycle**: `close()` and the `.interrupted` SessionState transition cancel the in-flight task. The task's catch path restores the previous white balance before propagating `CancellationError`.
 
 ### captureImage(outputURL:photosDestination:)
 
@@ -294,6 +306,16 @@ func recordingStateStream() -> AsyncStream<RecordingState>
 
 Returns a stream of `RecordingState` transitions. Cached — multiple callers receive the same stream.
 
+### restoreWhiteBalance(_:)
+
+```swift
+func restoreWhiteBalance(_ state: WhiteBalanceSnapshot) async throws
+```
+
+Brings back a white balance read with `whiteBalanceSnapshot()`: the hardware's mode and gains, the colour-cast correction and the white point. Other processing, such as brightness and the black point, is not changed. Gains that were held by `.locked` come back as `.manual` with the same values. It works after a calibration that succeeded and after one that threw. A running calibration cannot be cancelled: wait for the call to end, then restore. It returns once the camera uses the gains, after up to 400 ms. Until then the calls that calibrate, read or change the white balance throw `EngineError.calibrationInProgress`.
+
+- Throws: `EngineError.notOpen` if the camera is not open; `EngineError.calibrationInProgress` during a calibration or another restore.
+
 ### setCenterCrop(width:height:offsetX:offsetY:)
 
 ```swift
@@ -399,6 +421,16 @@ Active stream configuration changes — fires when `setResolution(...)` resolves
 ```swift
 func updateSettings(_ settings: CameraSettings) async throws
 ```
+
+### whiteBalanceSnapshot()
+
+```swift
+func whiteBalanceSnapshot() async throws -> WhiteBalanceSnapshot
+```
+
+The white balance in force now, to bring back later with `restoreWhiteBalance(_:)`. Read it once, before the first `calibrateWhite` that the operator may cancel, and keep it through further calls: it then undoes all of them together.
+
+- Throws: `EngineError.notOpen` if the camera is not open; `EngineError.calibrationInProgress` during a calibration or a restore, when the gains are temporary.
 
 ## CameraEngineProtocol
 

@@ -1,13 +1,15 @@
 import AVFoundation
+import ImageIO
 
 /// One-shot still photo via AVCapturePhotoOutput.
 ///
 /// `capture(using:on:)` dispatches the `capturePhoto` call onto the supplied
 /// queue (sessionQueue per ADR-07); the delegate callback (nonisolated) bridges
-/// the resulting CVPixelBuffer back through a checked continuation. Photo
-/// settings honor the device's live exposure/ISO/WB/focus — there is no
-/// separate photo-settings surface; the user controls those via the existing
-/// `CameraSettings` mechanism and this capture inherits them.
+/// the resulting CVPixelBuffer back through a checked continuation. There is no
+/// separate photo-settings surface; the user controls exposure, ISO, white balance
+/// and focus via the existing `CameraSettings` mechanism and this capture inherits
+/// them. With a quality above `.speed` the system can replace the exposure time and
+/// the ISO (see `PhotoQualityPrioritization`).
 ///
 /// `@unchecked Sendable`: the AVF delegate callback is nonisolated; the
 /// `continuation` write happens inside the `withCheckedThrowingContinuation`
@@ -22,9 +24,9 @@ final class StillPhotoCapture: NSObject, AVCapturePhotoCaptureDelegate, @uncheck
     ///
     /// Requests 420f to match the video format so `MetalPipeline.renderStill`
     /// consumes the buffer directly. Flash off; ISP quality prioritization from the
-    /// caller's `PhotoQualityPrioritization` (default `.quality`, honoring device
-    /// exposure). Does NOT set `maxPhotoDimensions` — photo dims default to the active
-    /// format dims so `renderStill`'s 1:1 crop mapping holds.
+    /// caller's `PhotoQualityPrioritization` (default `.speed`). Does NOT set
+    /// `maxPhotoDimensions` — photo dims default to the active format dims so
+    /// `renderStill`'s 1:1 crop mapping holds.
     static func makeSettings(quality: PhotoQualityPrioritization) -> AVCapturePhotoSettings {
         let fmt = kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
         let s = AVCapturePhotoSettings(
@@ -69,7 +71,20 @@ final class StillPhotoCapture: NSObject, AVCapturePhotoCaptureDelegate, @uncheck
             continuation?.resume(throwing: StillCaptureError.bufferUnavailable)
             return
         }
+        CameraKitLog.notice(.engine, "[natural] photo taken with \(Self.exposureText(photo.metadata))")
         continuation?.resume(returning: pb)
+    }
+
+    /// The exposure time and ISO that the photo itself reports.
+    ///
+    /// With a quality above `.speed` the system may replace the values set on the
+    /// device when the scene is dark, and only the photo's own metadata shows that.
+    static func exposureText(_ metadata: [String: Any]) -> String {
+        let exif = metadata[kCGImagePropertyExifDictionary as String] as? [String: Any]
+        let seconds = (exif?[kCGImagePropertyExifExposureTime as String] as? NSNumber)?.doubleValue
+        let isos = exif?[kCGImagePropertyExifISOSpeedRatings as String] as? [NSNumber]
+        let exposureNs = seconds.map { "\(Int64(($0 * 1e9).rounded()))" } ?? "?"
+        return "exposureNs=\(exposureNs) iso=\(isos?.first.map { "\($0.intValue)" } ?? "?")"
     }
 }
 

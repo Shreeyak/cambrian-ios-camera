@@ -1,6 +1,7 @@
 import CoreMedia
 import CoreVideo
 import FrameTransport
+import ImageIO
 import Metal
 import Testing
 
@@ -131,6 +132,51 @@ struct FrameDeliveryTests {
         #expect(f?.lane == .primary)
         // No tracker buffer was produced or stored (no .tracker subscriber).
         #expect(pipeline.latestTrackerBuffer == nil)
+    }
+
+    @Test("both lanes carry the frame's own capture time and exposure")
+    func captureTimeAndExposureReachTheConsumer() async throws {
+        let device = try #require(MTLCreateSystemDefaultDevice())
+        let size = Size(width: 256, height: 256)
+        let registry = ConsumerRegistry()
+        let pipeline = try MetalPipeline(
+            device: device, captureSize: size, gateOpen: true, consumers: registry)
+        let primary = await registry.subscribe(stream: .primary, buffering: .keepBuffered(depth: 4))
+        let tracker = await registry.subscribe(stream: .tracker, buffering: .keepBuffered(depth: 4))
+
+        // The second frame has no exposure of its own, and must not inherit the first one's.
+        let ns: Int64 = 8_640_000_123_456_789
+        let exposure = FrameExposure(durationNs: 4_086_000, gain: nil, exifISO: 720)
+        let attachments: [[CFString: Any]?] = [
+            [kCGImagePropertyExifExposureTime: 0.004086, kCGImagePropertyExifISOSpeedRatings: [720]], nil,
+        ]
+        for (step, exif) in attachments.enumerated() {
+            var timing = CMSampleTimingInfo(
+                duration: .invalid,
+                presentationTimeStamp: CMTime(value: ns + Int64(step), timescale: 1_000_000_000),
+                decodeTimeStamp: .invalid)
+            var timed: CMSampleBuffer?
+            CMSampleBufferCreateCopyWithNewTiming(
+                allocator: nil, sampleBuffer: try makeSyntheticYUV(width: size.width, height: size.height),
+                sampleTimingEntryCount: 1, sampleTimingArray: &timing, sampleBufferOut: &timed)
+            let buffer = try #require(timed)
+            if let exif {
+                CMSetAttachment(
+                    buffer, key: kCGImagePropertyExifDictionary, value: exif as CFDictionary,
+                    attachmentMode: kCMAttachmentMode_ShouldPropagate)
+            }
+            try pipeline.renderFrame(sampleBuffer: buffer)
+        }
+        for stream in [primary, tracker] {
+            var frames = stream.makeAsyncIterator()
+            for step in 0..<2 {
+                let frame = try #require(try await frames.next())
+                let metadata = try #require(frame.metadata as? CameraFrameMetadata)
+                #expect(metadata.exposure == (step == 0 ? exposure : nil))
+                #expect(metadata.device == nil)
+                #expect(frame.timestampNs == ns + Int64(step))
+            }
+        }
     }
 }
 

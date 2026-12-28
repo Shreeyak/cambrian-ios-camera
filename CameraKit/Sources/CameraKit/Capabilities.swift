@@ -197,15 +197,9 @@ public struct OpenConfiguration: Sendable, Hashable {
     /// ISP still-photo quality/latency trade-off for `captureNaturalPicture` /
     /// `captureNaturalPictureBuffer` (the `AVCapturePhotoOutput` one-shot).
     ///
-    /// Defaults to `.quality` — the still is a deliberate, on-dwell capture (a
-    /// scan tile, a microscope stage), so the full ISP still-processing budget
-    /// (deblur/fusion) is the right trade against capture latency. `captureImage`
-    /// reads the latest processed frame and is unaffected.
-    ///
-    /// Note: this is inert on iPad — no format on the iPad rear camera reports
-    /// `isHighPhotoQualitySupported`, so all three levels produce the same image
-    /// (measured across all ~40 formats). It is honored on hardware that does
-    /// support it (e.g. iPhone Pro). See `PhotoQualityPrioritization`.
+    /// Defaults to `.speed`, the only level that keeps a manual exposure time and ISO at
+    /// every capture size. `captureImage` reads the latest processed frame and is
+    /// unaffected. See `PhotoQualityPrioritization`.
     public var photoQualityPrioritization: PhotoQualityPrioritization
 
     public init(
@@ -217,7 +211,7 @@ public struct OpenConfiguration: Sendable, Hashable {
         initialSettings: CameraSettings? = nil,
         trackerHeight: Int? = nil,
         captureOrientationAngleDeg: CGFloat = 0,  // 0 = landscape-right
-        photoQualityPrioritization: PhotoQualityPrioritization = .quality
+        photoQualityPrioritization: PhotoQualityPrioritization = .speed
     ) {
         self.cameraId = cameraId
         self.captureResolution = captureResolution
@@ -235,12 +229,16 @@ public struct OpenConfiguration: Sendable, Hashable {
 
 /// ISP still-photo quality/latency trade-off.
 ///
-/// Maps 1:1 to `AVCapturePhotoOutput.QualityPrioritization`. `.quality` (default)
-/// spends the full ISP still-processing budget (better deblur/fusion) at higher
-/// capture latency; `.balanced` keeps the native-camera behavior; `.speed`
-/// minimizes latency. Applies to the natural still capture
+/// Maps 1:1 to `AVCapturePhotoOutput.QualityPrioritization`. `.speed` (default) keeps a
+/// manual exposure time and ISO. `.balanced` and `.quality` allow the system more
+/// still processing, and with it another exposure. Applies to the natural still capture
 /// (`captureNaturalPicture` / `captureNaturalPictureBuffer`); `captureImage` reads
 /// the latest processed frame and is unaffected.
+///
+/// Measured on an iPad (A16) in a dim room: at 4032x3024, `.balanced` and `.quality`
+/// replaced a manual exposure time and ISO in every photo, for example 0.25 ms at ISO
+/// 752 by 10 ms at ISO 20, and a photo took 0.7 s instead of 0.08 s. At 3840x2160 and
+/// 1920x1080 the three levels gave the same exposure.
 public enum PhotoQualityPrioritization: String, Sendable, Hashable {
     case speed
     case balanced
@@ -399,6 +397,11 @@ public struct ProcessingParameters: Sendable, Hashable, Codable {
     }
 
     public static let identity = ProcessingParameters()
+
+    /// Whether the colour-cast factors or the white level differ from identity.
+    var hasWhiteBalanceFactors: Bool {
+        wbChromaR != 1 || wbChromaG != 1 || wbChromaB != 1 || whitePointLevel != 1
+    }
 
     // MARK: - Back-compatible decoding (linear-normalization-stage)
 

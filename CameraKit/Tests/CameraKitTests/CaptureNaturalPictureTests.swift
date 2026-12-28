@@ -21,12 +21,10 @@ struct CaptureNaturalPictureTests {
 
     // MARK: - Photo-quality prioritization (CAMERAKIT-REQUESTS #2)
 
-    /// `OpenConfiguration.photoQualityPrioritization` defaults to `.quality`.
-    ///
-    /// The ISP still is a deliberate, on-dwell capture (a scan tile), so the full
-    /// still-processing budget is the right default trade against capture latency.
-    @Test func photoQualityDefaultsToQuality() {
-        #expect(OpenConfiguration().photoQualityPrioritization == .quality)
+    /// `OpenConfiguration.photoQualityPrioritization` defaults to `.speed`, the only level
+    /// that keeps a manual exposure time and ISO at every capture size.
+    @Test func photoQualityDefaultsToSpeed() {
+        #expect(OpenConfiguration().photoQualityPrioritization == .speed)
     }
 
     /// `StillPhotoCapture.makeSettings(quality:)` maps each CameraKit quality to the
@@ -38,6 +36,18 @@ struct CaptureNaturalPictureTests {
                 == .balanced)
         #expect(
             StillPhotoCapture.makeSettings(quality: .quality).photoQualityPrioritization == .quality)
+    }
+
+    /// The log line about a photo names the photo's own exposure time and ISO.
+    @Test func exposureTextReadsThePhotosMetadata() {
+        let exif: [String: Any] = [
+            kCGImagePropertyExifExposureTime as String: 0.00025,
+            kCGImagePropertyExifISOSpeedRatings as String: [640],
+        ]
+        #expect(
+            StillPhotoCapture.exposureText([kCGImagePropertyExifDictionary as String: exif])
+                == "exposureNs=250000 iso=640")
+        #expect(StillPhotoCapture.exposureText([:]) == "exposureNs=? iso=?")
     }
 
     @Test("encode-natural-jpeg-round-trip: BGRA8 round-trips through JPEG within ±8 LSB")

@@ -61,6 +61,11 @@ final class CameraSession: @unchecked Sendable {
         photoOutput = AVCapturePhotoOutput()
     }
 
+    #if DEBUG
+    /// Test-only: stand in for the device that `configure()` would find.
+    func _setDeviceForTest(_ device: any CaptureDeviceProviding) { self.device = device }
+    #endif
+
     // MARK: - configure()
 
     /// Finds the back wide-angle camera (D-08), selects the largest 4:3 format at 30 fps
@@ -92,8 +97,8 @@ final class CameraSession: @unchecked Sendable {
     /// ISP still-photo quality prioritization applied to `capturePhoto()`.
     ///
     /// Set at `configure` from `OpenConfiguration.photoQualityPrioritization`;
-    /// defaults to `.balanced` until `configure` runs.
-    private(set) var photoQualityPrioritization: PhotoQualityPrioritization = .balanced
+    /// defaults to `.speed` until `configure` runs.
+    private(set) var photoQualityPrioritization: PhotoQualityPrioritization = .speed
 
     func configure(
         deliveryQueue: DispatchQueue,
@@ -101,7 +106,7 @@ final class CameraSession: @unchecked Sendable {
         requestedSize: Size? = nil,
         targetFps: Int = Constants.frameRateTargetFPS,
         orientationAngleDeg: CGFloat = Constants.captureOrientationAngleDeg,
-        photoQualityPrioritization: PhotoQualityPrioritization = .balanced
+        photoQualityPrioritization: PhotoQualityPrioritization = .speed
     ) throws -> (device: any CaptureDeviceProviding, captureSize: Size) {
         self.photoQualityPrioritization = photoQualityPrioritization
 

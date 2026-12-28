@@ -23,7 +23,7 @@ private let wbCompletedDisplayMs: Int = 1500
 protocol CalibrationEngineProtocol: Sendable {
     /// Full white calibration (sample → compute → enable). `whitePoint: true` =
     /// brightfield (chroma + level); `false` = phase contrast (chroma only).
-    /// Throws if the patch isn't a bright white field.
+    /// Accepts every patch; throws if the camera delivers no new frame.
     func calibrateWhite(whitePoint: Bool) async throws -> CalibrationResult
     /// linear-normalization-stage: the linear, pre-grade black point. Returns
     /// per-channel diagnostics for the demo app to display; throws

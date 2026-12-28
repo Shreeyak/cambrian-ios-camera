@@ -34,9 +34,12 @@ final class DeviceKVOObserver: @unchecked Sendable {
             ) -> Void
     ) -> (AsyncStream<DeviceStateSnapshot>, DeviceKVOObserver) {
         let observer = DeviceKVOObserver()
+        // Newest, unlike the state-transition streams of ADR-22: each snapshot is complete, and
+        // if an overflow dropped the last one before the camera locked, every later frame would
+        // carry outdated values.
         let stream = AsyncStream<DeviceStateSnapshot>(
             DeviceStateSnapshot.self,
-            bufferingPolicy: .bufferingOldest(Constants.stateStreamBufferSize)
+            bufferingPolicy: .bufferingNewest(Constants.stateStreamBufferSize)
         ) { [weak observer] cont in
             let box = Tokens()
             install(cont, box)
@@ -68,13 +71,26 @@ final class DeviceKVOObserver: @unchecked Sendable {
                 device.observe(\.deviceWhiteBalanceGains, options: [.new]) { dev, _ in
                     cont.yield(Self.snapshot(avDevice: dev))
                 },
-                // frame-metadata-signals: focus/WB adjusting flags must refresh
-                // the snapshot when they flip, else `focusState`/`wbState` go stale
-                // exactly when they matter (mid-autofocus / WB search).
+                // frame-metadata-signals: the adjusting flags must refresh the
+                // snapshot when they flip, else `exposureState`/`focusState`/`wbState`
+                // go stale exactly when they matter (mid-search).
+                device.observe(\.isAdjustingExposure, options: [.new]) { dev, _ in
+                    cont.yield(Self.snapshot(avDevice: dev))
+                },
                 device.observe(\.isAdjustingFocus, options: [.new]) { dev, _ in
                     cont.yield(Self.snapshot(avDevice: dev))
                 },
                 device.observe(\.isAdjustingWhiteBalance, options: [.new]) { dev, _ in
+                    cont.yield(Self.snapshot(avDevice: dev))
+                },
+                // Locking an axis at its present value changes nothing but its mode.
+                device.observe(\.exposureMode, options: [.new]) { dev, _ in
+                    cont.yield(Self.snapshot(avDevice: dev))
+                },
+                device.observe(\.focusMode, options: [.new]) { dev, _ in
+                    cont.yield(Self.snapshot(avDevice: dev))
+                },
+                device.observe(\.whiteBalanceMode, options: [.new]) { dev, _ in
                     cont.yield(Self.snapshot(avDevice: dev))
                 },
             ]
@@ -86,17 +102,21 @@ final class DeviceKVOObserver: @unchecked Sendable {
         // Guard non-finite exposure (see `CMTime.finiteNanoseconds`): `Int64(_:)`
         // traps on NaN/inf, which a non-materialized device can momentarily report.
         let ns = d.exposureDuration.finiteNanoseconds ?? 0
+        // One read, so the three gains belong together.
+        let gains = d.deviceWhiteBalanceGains
         return DeviceStateSnapshot(
             iso: d.iso,
             exposureDurationNs: ns,
             lensPosition: d.lensPosition,
             whiteBalanceGains: WhiteBalanceGains(
-                red: d.deviceWhiteBalanceGains.redGain,
-                green: d.deviceWhiteBalanceGains.greenGain,
-                blue: d.deviceWhiteBalanceGains.blueGain),
+                red: gains.redGain, green: gains.greenGain, blue: gains.blueGain),
             isAdjustingExposure: d.isAdjustingExposure,
             isAdjustingFocus: d.isAdjustingFocus,
             isAdjustingWhiteBalance: d.isAdjustingWhiteBalance,
-            systemPressureLevel: .nominal)
+            isExposureLocked: d.exposureMode == .locked || d.exposureMode == .custom,
+            isFocusLocked: d.focusMode == .locked,
+            isWhiteBalanceLocked: d.whiteBalanceMode == .locked,
+            systemPressureLevel: .nominal,
+            readNs: CMClockGetTime(CMClockGetHostTimeClock()).timestampNanoseconds)
     }
 }

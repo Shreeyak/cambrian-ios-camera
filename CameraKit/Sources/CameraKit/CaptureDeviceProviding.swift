@@ -99,6 +99,9 @@ public protocol CaptureDeviceProviding: AnyObject, Sendable {
     func snapshotStream() -> AsyncStream<DeviceStateSnapshot>
     var lastSnapshot: DeviceStateSnapshot? { get async }
 
+    /// Reads the device's values now, whether or not KVO announced a change.
+    func readSnapshot() async -> DeviceStateSnapshot?
+
     /// Begins ingesting KVO snapshots into `lastSnapshot`. No-op if already running.
     ///
     /// Called by `CameraEngine.open()` after the session is built so that Rule 3
@@ -122,6 +125,9 @@ public protocol CaptureDeviceProviding: AnyObject, Sendable {
 }
 
 extension CaptureDeviceProviding {
+    /// Default: the last snapshot, for fakes without a device to read.
+    public func readSnapshot() async -> DeviceStateSnapshot? { await lastSnapshot }
+
     /// Default: no frame-rate data, for format-less test fakes.
     ///
     /// `LiveCaptureDevice` overrides this with the real per-resolution ranges.
@@ -153,13 +159,20 @@ public struct DeviceStateSnapshot: Sendable, Hashable {
     ///
     /// KVO-observed; feeds `CameraFrameMetadata.wbState`.
     public let isAdjustingWhiteBalance: Bool
+    /// Exposure mode is `.locked` or `.custom`, so exposure time and ISO are both fixed.
+    public let isExposureLocked: Bool
+    public let isFocusLocked: Bool
+    public let isWhiteBalanceLocked: Bool
     public let systemPressureLevel: SystemPressureLevel
+    /// When the values were read, in nanoseconds on the host clock; 0 if not known.
+    public let readNs: Int64
 
     public init(
         iso: Float, exposureDurationNs: Int64, lensPosition: Float,
         whiteBalanceGains: WhiteBalanceGains, isAdjustingExposure: Bool,
         isAdjustingFocus: Bool = false, isAdjustingWhiteBalance: Bool = false,
-        systemPressureLevel: SystemPressureLevel
+        isExposureLocked: Bool = false, isFocusLocked: Bool = false, isWhiteBalanceLocked: Bool = false,
+        systemPressureLevel: SystemPressureLevel, readNs: Int64 = 0
     ) {
         self.iso = iso
         self.exposureDurationNs = exposureDurationNs
@@ -168,7 +181,11 @@ public struct DeviceStateSnapshot: Sendable, Hashable {
         self.isAdjustingExposure = isAdjustingExposure
         self.isAdjustingFocus = isAdjustingFocus
         self.isAdjustingWhiteBalance = isAdjustingWhiteBalance
+        self.isExposureLocked = isExposureLocked
+        self.isFocusLocked = isFocusLocked
+        self.isWhiteBalanceLocked = isWhiteBalanceLocked
         self.systemPressureLevel = systemPressureLevel
+        self.readNs = readNs
     }
 }
 
@@ -427,6 +444,8 @@ final actor LiveCaptureDevice: CaptureDeviceProviding {
     private var ingestTask: Task<Void, Never>?
 
     var lastSnapshot: DeviceStateSnapshot? { _lastSnapshot }
+
+    func readSnapshot() -> DeviceStateSnapshot? { DeviceKVOObserver.snapshot(avDevice: avDevice) }
 
     nonisolated func snapshotStream() -> AsyncStream<DeviceStateSnapshot> {
         let (stream, _) = DeviceKVOObserver.makeStream(avDevice: avDevice)

@@ -124,8 +124,9 @@ chroma residual, and the per-channel white-point level, and enable the chroma re
 `whitePoint` argument (default `true`) SHALL select the initial look — `true` enables the white-point
 level (brightfield), `false` leaves it disabled (phase contrast) — and the operator MAY switch
 between the two afterward without recalibrating (see *Apply-time white-point selection*). The
-procedure SHALL fail — surfacing an error and leaving prior state unchanged — when the sampled patch
-is not bright enough to be a white reference (below `whiteFieldMinSampleGamma`).
+procedure SHALL accept every patch, with hardware gains inside the camera's range and a finite
+correction. It SHALL fail — surfacing an error and leaving prior state unchanged — when the camera
+delivers no new frame to sample.
 
 #### Scenario: One sample, three coefficient sets
 
@@ -142,10 +143,15 @@ is not bright enough to be a white reference (below `whiteFieldMinSampleGamma`).
 - **WHEN** the operator has calibrated and switches between brightfield and phase contrast
 - **THEN** no new white-field capture is required; only the white-point toggle changes
 
-#### Scenario: Non-white field fails calibration
+#### Scenario: Black or clipped patch
 
-- **WHEN** the sampled patch is too dark to be a white reference (below `whiteFieldMinSampleGamma`)
-- **THEN** calibration fails with an error whose reason is surfaced to the caller, and prior white-balance state is left unchanged
+- **WHEN** the sampled patch is black, or a channel of it is at its maximum
+- **THEN** calibration succeeds, every hardware gain is between 1 and the camera's maximum, and every correction factor is finite
+
+#### Scenario: No new frame fails calibration
+
+- **WHEN** the camera delivers no new frame within the time limit
+- **THEN** calibration fails with an error whose cause is surfaced to the caller, and prior white-balance state is left unchanged
 
 ### Requirement: Independent normalization toggles with calibration guards
 

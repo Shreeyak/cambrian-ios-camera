@@ -13,7 +13,7 @@ Startup arguments for CameraEngine.open(configuration:).
 ### init(cameraId:captureResolution:targetFps:cropRegion:cropEnabled:initialSettings:trackerHeight:captureOrientationAngleDeg:photoQualityPrioritization:)
 
 ```swift
-init(cameraId: String? = nil, captureResolution: Size? = nil, targetFps: Int? = nil, cropRegion: Rect? = nil, cropEnabled: Bool = false, initialSettings: CameraSettings? = nil, trackerHeight: Int? = nil, captureOrientationAngleDeg: CGFloat = 0, photoQualityPrioritization: PhotoQualityPrioritization = .balanced)
+init(cameraId: String? = nil, captureResolution: Size? = nil, targetFps: Int? = nil, cropRegion: Rect? = nil, cropEnabled: Bool = false, initialSettings: CameraSettings? = nil, trackerHeight: Int? = nil, captureOrientationAngleDeg: CGFloat = 0, photoQualityPrioritization: PhotoQualityPrioritization = .speed)
 ```
 
 ### cameraId
@@ -64,7 +64,7 @@ Hardware settings to apply during session setup, before the first frame is deliv
 var photoQualityPrioritization: PhotoQualityPrioritization
 ```
 
-ISP still-photo quality/latency trade-off for `captureNaturalPicture` / `captureNaturalPictureBuffer` (the `AVCapturePhotoOutput` one-shot). Defaults to `.balanced` (unchanged behavior). `.quality` spends the full ISP still-processing budget (better deblur/fusion) at higher capture latency — worthwhile for a stationary subject captured on dwell (e.g. a microscope stage). `captureImage` reads the latest processed frame and is unaffected. See `PhotoQualityPrioritization`.
+ISP still-photo quality/latency trade-off for `captureNaturalPicture` / `captureNaturalPictureBuffer` (the `AVCapturePhotoOutput` one-shot). Defaults to `.speed`, the only level that keeps a manual exposure time and ISO at every capture size. `captureImage` reads the latest processed frame and is unaffected. See `PhotoQualityPrioritization`.
 
 ### targetFps
 
@@ -190,7 +190,7 @@ let zoomRange: ClosedRange<Double>
 enum PhotoQualityPrioritization
 ```
 
-ISP still-photo quality/latency trade-off. Maps 1:1 to `AVCapturePhotoOutput.QualityPrioritization`. `.balanced` (default) keeps the native-camera behavior; `.quality` spends the full ISP still-processing budget (better deblur/fusion) at higher capture latency; `.speed` minimizes latency. Applies to the natural still capture (`captureNaturalPicture` / `captureNaturalPictureBuffer`); `captureImage` reads the latest processed frame and is unaffected.
+ISP still-photo quality/latency trade-off. Maps 1:1 to `AVCapturePhotoOutput.QualityPrioritization`. `.speed` (default) keeps a manual exposure time and ISO. `.balanced` and `.quality` allow the system more still processing, and with it another exposure. Applies to the natural still capture (`captureNaturalPicture` / `captureNaturalPictureBuffer`); `captureImage` reads the latest processed frame and is unaffected. Measured on an iPad (A16) in a dim room: at 4032x3024, `.balanced` and `.quality` replaced a manual exposure time and ISO in every photo, for example 0.25 ms at ISO 752 by 10 ms at ISO 20, and a photo took 0.7 s instead of 0.08 s. At 3840x2160 and 1920x1080 the three levels gave the same exposure.
 
 ### init(rawValue:)
 

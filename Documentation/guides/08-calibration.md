@@ -14,9 +14,7 @@ afterward without recalibrating.
 `CameraEngine.calibrateWhite(whitePoint:)` samples a white field, locks the
 hardware white balance, derives **both** the per-channel chroma residual
 (neutralizes the color cast) and the white-point level, and enables them. Point
-the camera at a bright, evenly-lit white field before calling it; it **throws**
-`EngineError.whiteBalanceCalibrationFailed(reason:)` if the patch is too dark to
-be a white reference.
+the camera at a bright, evenly-lit white field before calling it.
 
 The `whitePoint` argument selects the look:
 
@@ -29,6 +27,76 @@ The `whitePoint` argument selects the look:
 let result = try await engine.calibrateWhite(whitePoint: true)   // brightfield
 // ...or engine.calibrateWhite(whitePoint: false) for phase contrast.
 ```
+
+### Choosing where to sample
+
+`CameraEngine.calibrateWhite(whitePoint:at:)` samples a square patch around a point
+that you choose. Without a point it samples the centre of the image. The point is a
+fraction of the delivered frame's width and height: (0, 0) is the top-left corner of the
+image that your app displays and (1, 1) the bottom-right one. A crop and the mirroring
+that CameraKit applies are already part of that image, so do not convert for them.
+
+```swift
+// Before the operator confirms: draw the square that a calibration would read.
+let planned = CalibrationSample.region(around: point, in: imageSize)
+
+let result = try await engine.calibrateWhite(at: point)
+if let sample = result.sample {
+    // Afterwards: draw the square that was read.
+    drawBox(sample.normalizedRegion)
+}
+```
+
+- The patch scales with the image: 44 x 44 pixels of a 1440 x 1440 crop, 33 of 1080,
+  17 of 540 and 16 of 512. Near an edge it moves inwards until it fits, so its centre
+  is then not the point you gave. Draw the reported square, not the point.
+  `calibrationPatchSizePx` is the size of the black-point patch.
+- The camera takes its own white balance estimate from the middle of the frame. With a
+  point, CameraKit adjusts the locked gains in up to eight steps until the patch itself
+  is within 2% of neutral, and the colour-cast correction removes the rest. At 30 frames
+  per second each step takes a few frames.
+- `CalibrationResult.before` and `CalibrationResult.after` are measured on the image
+  before CameraKit's own corrections, so an earlier calibration does not affect a new one.
+
+### When a calibration fails
+
+Every patch is accepted, also a black, clipped or coloured one. The hardware gains stay
+between 1 and the camera's maximum, and the correction stays finite. A dark patch makes
+the picture far too bright, and a clipped one can leave a tint, so show the result and
+offer Cancel.
+
+`calibrateWhite` throws `EngineError.whiteBalanceCalibrationFailed(cause:reason:)`
+only when it cannot sample. The `WhiteBalanceCalibrationFailure` says why:
+
+- `noFreshFrame` — the camera delivered no new frame, and CameraKit does not sample an
+  older one.
+- `invalidPoint` — a coordinate of the point is not a number.
+
+### Letting the operator cancel
+
+A calibration is in force as soon as `calibrateWhite` returns. To offer Cancel, read the
+white balance once, before the operator can tap, and restore it on Cancel and after a
+tap that failed:
+
+```swift
+let before = try await engine.whiteBalanceSnapshot()    // the calibrate button is pressed
+_ = try await engine.calibrateWhite(at: point)          // any number of taps
+try await engine.restoreWhiteBalance(before)            // Cancel, or a tap failed
+```
+
+The `WhiteBalanceSnapshot` holds the hardware's white balance (automatic, or the locked
+gains), the colour-cast correction and the white point. Restoring it changes no other
+processing.
+
+A call that throws brings back what was in force before that call. After an earlier,
+unconfirmed tap that is the unconfirmed calibration, so restore your own snapshot.
+
+A running calibration cannot be cancelled. While one runs, `whiteBalanceSnapshot()` and
+`restoreWhiteBalance(_:)` throw `EngineError.calibrationInProgress`: wait for the call to
+end, then restore. A restore takes up to 400 ms, and until it returns, calibrating, reading
+and changing the white balance throw the same error.
+
+### Adjusting the result
 
 Switch between the two modes later without recapturing a white field:
 `CameraEngine.enableWhitePoint()` / `CameraEngine.disableWhitePoint()`.
@@ -103,21 +171,24 @@ The white-balance chroma residual and white-point level are **only active when w
 This gating is applied automatically at two points:
 
 1. When you call `CameraEngine.updateSettings(_:)` with a mode change (e.g., returning WB to auto after a calibration).
-2. When the camera reopens after a suspend (in `open()`) — white balance defaults to auto, so any persisted `wbChromaEnabled == true` starts disabled until you re-lock WB.
+2. When the camera opens (in `open()`) — white balance defaults to auto, so any persisted `wbChromaEnabled == true` starts disabled.
 
-The stored coefficients are preserved through the gate; toggling WB mode doesn't recalibrate, only changes whether they apply. When you re-lock white balance (e.g., by calling `CameraEngine.calibrateWhite(whitePoint:)` again or by setting `wbMode` to `.manual` / `.locked`), the last calibration is automatically re-enabled:
+The gate only switches off. The stored coefficients are preserved, but locking white balance again does not switch them on. To bring the last calibration back without resampling, lock the gains and then enable both parts, the chroma residual first:
 
 ```swift
-// Calibrate white balance in locked mode.
+// Calibrate; this locks white balance.
 let result = try await engine.calibrateWhite(whitePoint: true)
 
 // Return to auto white balance; chroma and white point are forced off.
 try await engine.updateSettings(.init(wbMode: .auto))
 
-// Later, re-lock white balance — the calibration re-activates without resampling.
-try await engine.updateSettings(.init(wbMode: .manual))
-// wbChromaEnabled and whitePointEnabled are now true again.
+// Later, bring the calibration back.
+try await engine.updateSettings(.init(wbMode: .manual))    // the calibrated gains again
+try await engine.enableWhiteBalance()
+try await engine.enableWhitePoint()
 ```
+
+Use `.manual`, not `.locked`: `.manual` sets the calibrated gains, which the engine keeps until the camera is closed, while `.locked` holds the gains that auto white balance has just reached, and the coefficients do not fit those.
 
 > Important: returning the camera to continuous auto white balance is a separate step from disabling the normalization toggles. Use `CameraEngine.updateSettings(_:)` with `wbMode: .auto` to transition the hardware; the software chroma and white point are gated automatically.
 
@@ -126,19 +197,24 @@ try await engine.updateSettings(.init(wbMode: .manual))
 `CalibrationResult` reports:
 
 - `CalibrationResult.before` and `CalibrationResult.after` — the measured
-  `RgbSample` (`RgbSample.r`, `RgbSample.g`, `RgbSample.b`) before and
-  after calibration.
-- `CalibrationResult.converged` — whether the calibration reached a stable
-  result.
-- `CalibrationResult.iterations` — how many steps it took.
+  `RgbSample` (`RgbSample.r`, `RgbSample.g`, `RgbSample.b`) before the
+  hardware gains were set, and with them locked.
+- `CalibrationResult.converged` — whether the hardware gains brought a chosen
+  patch within 2% of neutral. Always `true` without a sample point.
+- `CalibrationResult.iterations` — how many times the hardware gains were set.
+- `CalibrationResult.sample` — a `CalibrationSample` with the square that was
+  read, in pixels (`CalibrationSample.region`) and as fractions
+  (`CalibrationSample.normalizedRegion`), and the `Frame.timestampNs` of the two
+  frames it was read from.
 
 ## Convergence and failure
 
-For white balance, when `CalibrationResult.converged` is `false` the scene was
-unsuitable (not neutral enough, or too dark) — leave the previous settings in
-place and prompt the user to retry against a neutral surface. Black point instead
-signals failure by **throwing** (the field wasn't dark enough). Both methods are
-`async throws`; handle thrown errors as a calibration failure
+When `CalibrationResult.converged` is `false`, the hardware gains alone did not bring
+the patch within 2% of neutral, for example because it has a strong colour of its own. The calibration is applied all the same, with a colour-cast correction for what the gains
+left. A patch that is unsuitable for black point, and a white calibration that got no new
+frame, are reported by **throwing**, and the calibration that was in force before the call
+stays in force.
+Handle thrown errors as a calibration failure
 ([09-observing-state-and-errors](09-observing-state-and-errors.md)).
 
 ## Reference integration
