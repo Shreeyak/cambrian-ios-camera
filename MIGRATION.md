@@ -211,7 +211,7 @@ None of these are required to migrate, but they arrived in this window:
 
 ## 5. Changes after v2.2.0
 
-These land in the first release after `v2.2.0`.
+These land in `v2.3.0`.
 
 - **Source-breaking: new case `RecordingError.cancelledByReconfiguration`.** A
   `switch` over `RecordingError` without a `default` no longer compiles until it
@@ -237,6 +237,10 @@ These land in the first release after `v2.2.0`.
 - **The colour grade and `Frame.index` continue across a crop or resolution change.**
   Previously the grade reset until the next `setProcessingParams`, and the index
   restarted at 0.
+- **A recording made under a crop has the crop's size.** Previously the MP4 had the
+  camera's full size and the cropped picture came out stretched.
+- **The tracker image keeps its brightness at the border.** Previously the downscaled
+  tracker image darkened along its edges.
 - **Source-breaking: `EngineError.whiteBalanceCalibrationFailed(reason:)` is now
   `whiteBalanceCalibrationFailed(cause:reason:)`.** Add the new value to every pattern
   that binds it. `cause` is a `WhiteBalanceCalibrationFailure`, to choose a message by.
