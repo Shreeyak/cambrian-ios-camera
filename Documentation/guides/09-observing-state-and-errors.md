@@ -53,11 +53,27 @@ There are two error surfaces:
 
 ## Automatic recovery
 
-When the OS interrupts the camera, the engine reports
-`SessionState.interrupted`, then `SessionState.recovering`, then
-`SessionState.streaming` once it recovers — no host action required
-([03-lifecycle](03-lifecycle.md)). Treat `SessionState.recovering` as transient; only a
-fatal `CameraError` warrants tearing down.
+When iOS interrupts the camera, the engine reports
+`SessionState.interrupted`, and `SessionState.streaming` once the
+interruption ends ([03-lifecycle](03-lifecycle.md)).
+
+When the camera fails or stops delivering frames, the engine reports
+`SessionState.recovering`, reopens the camera, and reports
+`SessionState.streaming`. The frame lanes continue, and the resolution, crop,
+camera settings and colour grade come back. An active recording ends
+([05-capturing-stills-and-video](05-capturing-stills-and-video.md)). Until the camera is open again, calls that
+need it throw `EngineError` `notOpen`.
+
+Neither case needs any action from the host. Two others end with
+`SessionState.closed`, after a fatal `CameraError`:
+
+- Recovery gave up after several attempts (`maxRetriesExceeded`).
+- Another app took the camera (`cameraInUse`). The state is
+  `SessionState.error` until that app releases the camera.
+
+Then call `CameraEngine.open(configuration:)` again and subscribe to the frame
+lanes again. The two streams are independent, so `SessionState.closed` can
+reach you before the error does.
 
 ## FrameResult versus FrameSet
 

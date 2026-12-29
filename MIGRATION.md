@@ -274,7 +274,30 @@ These land in `v2.3.0`.
   `.recovering` and no more frames arrived until you called `close()` and `open()`. Now
   frames resume for the same subscribers and `Frame.index` keeps rising.
 - **`stateStream()` after a recovery** shows `.recovering`, then `.streaming` twice, as it
-  does after an interruption.
-- **A recovery reopen uses your `OpenConfiguration` for the resolution and crop**, so
-  call `setResolution` or `setCropRegion` again if you had changed them. Camera settings,
-  white-balance lock and colour grade are restored as they were.
+  does after an interruption. Every failed attempt adds a `.recovering`. When the app is
+  not in the foreground, `.paused` takes the place of the second `.streaming`.
+- **The reopened camera has the resolution, crop, camera settings and colour grade that
+  were in force before the fault**, including those you changed after `open()`. The
+  differences:
+  - A `.locked` white balance comes back as `.manual` with the same gains.
+  - An ISO outside the range of the camera's format is moved to the nearest limit.
+  - If the camera refuses the settings, it runs without them:
+    `currentSettingsSnapshot()` is `nil`, the white-balance correction and the white
+    point are off, and `errorStream()` carries a non-fatal `.settingsConflict`. Send your
+    settings again.
+- **While the camera is being reopened**, calls that need it, such as `updateSettings`,
+  `setCropRegion` and `captureImage`, throw `EngineError.notOpen`. Wait for `.streaming`
+  and call again.
+- **When recovery gives up, the engine closes.** `errorStream()` carries a fatal
+  `.maxRetriesExceeded`, the frame lanes throw it, and the state becomes `.closed`.
+  Previously the state could stay `.recovering`. Call `open()` to try again; no `close()`
+  is needed first.
+- **Backgrounding does not end a recovery.** Previously it left the engine in
+  `.recovering` for good. The camera itself stays off until the app is active again.
+- **`close()` during a recovery is final.** Previously a retry that was already under way
+  could turn the camera on again, or disturb the session of your next `open()`.
+- **Dart: `open()` works after the engine closed itself**, because recovery gave up or
+  another app had taken the camera. Previously it threw `CameraErrorCode.invalidState`
+  until you called `close()`. Preview texture ids stay valid; `close()` still ends them.
+- **Dart: the message of a `CameraErrorCode.unknownError` that the plugin itself sends**
+  no longer starts with `unknown adapter code "unknownError":`.
