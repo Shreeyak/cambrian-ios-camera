@@ -42,7 +42,17 @@ actor MockCameraEngine: CameraEngineProtocol {
     func open(configuration: OpenConfiguration) async throws -> SessionCapabilities {
         openCalls += 1
         lastConfig = configuration
+        while isOpenHeld { try await Task.sleep(for: .milliseconds(5)) }
+        if let openError { throw openError }
         return openResult
+    }
+    /// While true, `open()` does not return.
+    private var isOpenHeld = false
+    private var openError: EngineError?
+    func holdOpen() { isOpenHeld = true }
+    func releaseOpen(throwing error: EngineError? = nil) {
+        openError = error
+        isOpenHeld = false
     }
     func close() async { closeCalls += 1 }
     var currentStateValue: SessionState = .closed

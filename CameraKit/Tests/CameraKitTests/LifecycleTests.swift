@@ -25,6 +25,27 @@ final class ManualClock: CameraKitClock, @unchecked Sendable {
     func advanceMs(_ d: UInt64) { lock.withLock { _nowMs &+= d } }
 }
 
+/// Keeps an actor busy, so that a call to it suspends its caller until the test ends the hold.
+final class ActorHold: Sendable {
+    private let entered = IntCounter()
+    private let ending = DispatchSemaphore(value: 0)
+
+    /// Returns once `held` is busy.
+    func begin(on held: any Actor) async throws {
+        Task { await occupy(held) }
+        for _ in 0..<1000 where entered.get == 0 { try await Task.sleep(for: .milliseconds(5)) }
+        try #require(entered.get == 1)
+    }
+
+    func end() { ending.signal() }
+
+    private func occupy(_ held: isolated any Actor) {
+        entered.increment()
+        // The limit keeps a failed test from holding the actor for good.
+        _ = ending.wait(timeout: .now() + 20)
+    }
+}
+
 @Suite("Lifecycle", .progressLogged)
 struct LifecycleTests {
 
@@ -700,6 +721,62 @@ struct LifecycleTests {
             await engine._captureWatchdogArmedTokenForTest == nil,
             "stale .ended must not re-arm the watchdogs over the newer .begin")
 
+        await engine.close()
+    }
+
+    /// The begin handler waits for the recovery coordinator, and the end arrives meanwhile.
+    @Test("an interruption that ends while its begin is still being handled does not stay in force")
+    func shortInterruptionEnds() async throws {
+        let engine = CameraEngine(initialPhase: .active, clock: ManualClock())
+        await engine._markOpenForTest()
+        await engine._armWatchdogsForTest()
+        let hold = ActorHold()
+        try await hold.begin(on: try #require(await engine.recovery))
+
+        let began = Task { await engine._postSessionEventForTest(.otherInterruption(reasonRawValue: 4)) }
+        while await engine._captureWatchdogArmedTokenForTest != nil { await Task.yield() }
+        await engine._postSessionEventForTest(.otherInterruptionEnded)
+        hold.end()
+        await began.value
+
+        #expect(await engine._currentStateForTest == .streaming)
+        #expect(await engine._captureWatchdogArmedTokenForTest != nil)
+        await engine.close()
+    }
+
+    // MARK: - Recovery without a camera
+
+    @Test("an open() that is refused gives a running recovery no extra attempts")
+    func refusedOpenKeepsTheRecoveryBudget() async {
+        let engine = CameraEngine(initialPhase: .active)
+        await engine._markOpenForTest()
+        await engine._setRecoveryBudgetsForTest(maxQuick: 1, maxFullRestarts: 0)
+        await engine._failRecoveryReopensForTest(2)
+
+        try? await engine._triggerRecoveryReopenForTest()
+        #expect(await engine._currentStateForTest == .recovering)
+        await #expect(throws: EngineError.self) { try await engine.open() }
+        try? await engine._triggerRecoveryReopenForTest()
+
+        #expect(await engine._currentStateForTest == .closed, "the one attempt was used up")
+        await engine.close()
+    }
+
+    /// The host can change settings as soon as the reopened session is in place.
+    @Test("settings changed while recovery restores the old ones win")
+    func settingsChangedDuringTheRestoreWin() async throws {
+        let engine = CameraEngine(initialPhase: .active)
+        await engine._markOpenForTest()
+        let camera = FakeCaptureDeviceProviding()
+        try await engine._installPipelineForTest(captureSize: Size(width: 256, height: 192), camera: camera)
+        await engine._setCurrentSettingsForTest(CameraSettings(zoomRatio: 1.1))
+        camera.willReportISORange = { [weak engine] in
+            await engine?._setCurrentSettingsForTest(CameraSettings(zoomRatio: 1.0))
+        }
+
+        await engine.restoreSettingsAfterRecovery(on: try #require(await engine.cameraSession))
+
+        #expect(await engine.currentSettingsSnapshot()?.zoomRatio == 1.0)
         await engine.close()
     }
 }

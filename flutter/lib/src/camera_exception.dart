@@ -29,13 +29,14 @@ class CameraException implements Exception {
   /// Wraps a raw `PlatformException` (the form Pigeon's `@async` methods throw
   /// on the Dart side).
   ///
-  /// Unknown `code` strings map to `CameraErrorCode.unknownError` and the
-  /// original string is preserved in `message` for forward-compat.
+  /// `code` strings that match no enum case map to
+  /// `CameraErrorCode.unknownError` and the original string is preserved in
+  /// `message` for forward-compat.
   factory CameraException.fromPlatformException(PlatformException e) {
     final parsed = parseCameraErrorCode(e.code);
-    final message = parsed == CameraErrorCode.unknownError
-        ? 'unknown adapter code "${e.code}": ${e.message ?? ""}'
-        : (e.message ?? '');
+    final message = parsed.name == e.code
+        ? (e.message ?? '')
+        : 'unknown adapter code "${e.code}": ${e.message ?? ""}';
     final details = e.details;
     final isFatal = details is Map && details['isFatal'] == true;
     return CameraException(code: parsed, message: message, isFatal: isFatal);

@@ -42,6 +42,18 @@ public final class CambrianIosCameraPlugin: NSObject {
     /// so a concurrent (un-awaited) close→open can't race two AVCaptureSessions
     /// onto the camera before the first session finishes closing.
     var isClosing = false
+    /// True from the start of `open()` until its engine is open or has failed.
+    var isOpening = false
+    /// The `close()` calls that came while `isOpening`; `open()` answers them when it ends.
+    var closesDuringOpen: [() -> Void] = []
+    /// The phase of the app's scene; `RunnerTests/` replace it.
+    var scenePhase: @MainActor () -> AppLifecyclePhase = {
+        CambrianIosCameraPlugin.currentScenePhase()
+    }
+    /// Builds the engine of each `open()`; `RunnerTests/` replace it.
+    var makeEngine: (AppLifecyclePhase) -> any CameraEngineProtocol = {
+        CameraKit.CameraEngine(initialPhase: $0)
+    }
     var textures: [Int64: (EnginePixelBufferTexture, Task<Void, Never>)] = [:]
     var streamTasks: [Task<Void, Never>] = []
 

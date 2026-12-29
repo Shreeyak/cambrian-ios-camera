@@ -264,3 +264,56 @@ These land in `v2.3.0`.
   throw `EngineError.calibrationInProgress`.
 - **New: `CameraFrameMetadata.exposure` and `.device`** give the exposure of the frame
   itself and the newest reading of the camera's settings, with every frame.
+
+---
+
+## 6. Changes in v2.3.1
+
+- **Fault recovery reopens the camera.** In v2.3.0 and earlier, the engine's own reopen
+  after a stall or a runtime error threw `EngineError.alreadyOpen`. The state stayed
+  `.recovering` and no more frames arrived until you called `close()` and `open()`. Now
+  frames resume for the same subscribers and `Frame.index` keeps rising.
+- **`stateStream()` after a recovery** shows `.recovering`, then `.streaming` twice, as it
+  does after an interruption. Every failed attempt adds a `.recovering`. When the app is
+  not in the foreground, `.paused` takes the place of the second `.streaming`.
+- **The reopened camera has the resolution, crop, camera settings and colour grade that
+  were in force before the fault**, including those you changed after `open()`. The
+  differences:
+  - A `.locked` white balance comes back as `.manual` with the same gains.
+  - An ISO outside the range of the camera's format is moved to the nearest limit.
+  - If the camera refuses the settings, it runs without them:
+    `currentSettingsSnapshot()` is `nil`, the white-balance correction and the white
+    point are off, and `errorStream()` carries a non-fatal `.settingsConflict`. Send your
+    settings again.
+- **While the camera is being reopened**, calls that need it, such as `updateSettings`,
+  `setCropRegion` and `captureImage`, throw `EngineError.notOpen`. Wait for `.streaming`
+  and call again.
+- **When recovery gives up, the engine closes.** `errorStream()` carries a fatal
+  `.maxRetriesExceeded`, the frame lanes throw it, and the state becomes `.closed`.
+  Previously the state could stay `.recovering`. Call `open()` to try again; no `close()`
+  is needed first.
+- **After another app has taken the camera, the state becomes `.closed`** when iOS reports
+  the end of the interruption. A fatal `.cameraInUse` and `.error` come first. Previously
+  it could become `.streaming` with no frames, and `open()` was refused. Call `open()` to
+  go on; it can fail again while the other app still has the camera.
+- **`frameResultStream()` finishes when the engine closes itself**, as it does after your
+  own `close()`. Call it again after `open()`. The other four streams go on.
+- **After an interruption, `.streaming` can appear without frames.** iOS also interrupts
+  the camera when your app goes to the background. If the camera does not come back
+  afterwards, the state stays `.streaming` until recovery starts, 5 to 6.5 seconds after
+  the app is active again. Judge by the frames if you need to know sooner.
+- **Backgrounding does not end a recovery.** Previously it left the engine in
+  `.recovering` for good. The camera itself stays off until the app is active again.
+- **`close()` during a recovery is final.** Previously a retry that was already under way
+  could turn the camera on again, or disturb the session of your next `open()`.
+- **Dart: `open()` works after the engine closed itself**, because recovery gave up or
+  another app had taken the camera. Previously it threw `CameraErrorCode.invalidState`
+  until you called `close()`. Preview texture ids stay valid.
+- **Dart: `close()` during an `open()` closes the camera.** It waits for the `open()`,
+  which then throws `CameraErrorCode.notOpen`, or its own error if it failed. Previously
+  the call was ignored and the camera stayed on. A second `open()` during the first throws
+  `CameraErrorCode.invalidState`.
+- **Dart: backgrounding the app during an `open()` turns the camera off** once the `open()`
+  has finished. Previously the engine never heard of it.
+- **Dart: the message of a `CameraErrorCode.unknownError` that the plugin itself sends**
+  no longer starts with `unknown adapter code "unknownError":`.

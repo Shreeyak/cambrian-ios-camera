@@ -26,6 +26,14 @@ extension CameraSettings {
         if let v = evCompensation { out.evCompensation = v }
         return out
     }
+
+    /// Locks the white balance at `gains`, or hands it back to the camera for `nil`.
+    mutating func setWhiteBalance(_ gains: WhiteBalanceGains?) {
+        wbMode = gains == nil ? .auto : .manual
+        wbGainR = gains.map { Double($0.red) }
+        wbGainG = gains.map { Double($0.green) }
+        wbGainB = gains.map { Double($0.blue) }
+    }
 }
 
 /// ISO + exposure coupling Rules 1/2/3 (07-settings.md §ISO + exposure coupling).

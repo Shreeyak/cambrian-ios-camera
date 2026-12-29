@@ -57,6 +57,7 @@ final class StubRegistrar: NSObject, FlutterPluginRegistrar {
     func messenger() -> any FlutterBinaryMessenger { _messenger }
     func textures() -> any FlutterTextureRegistry { textureRegistry }
     func publish(_ value: NSObject) {}
+    func valuePublished(byPlugin pluginKey: String) -> NSObject? { nil }
     func register(_ factory: any FlutterPlatformViewFactory, withId factoryId: String) {}
     func register(
         _ factory: any FlutterPlatformViewFactory,

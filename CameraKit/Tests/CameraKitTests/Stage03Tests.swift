@@ -298,6 +298,10 @@ final class FakeCaptureDeviceProviding: CaptureDeviceProviding, @unchecked Senda
     ///
     /// Without it the camera confirms nothing, as when the real one misses its deadline.
     var confirmGains: (@Sendable (WhiteBalanceGains) async -> CMTime)?
+    /// Called when settings lock gains, which a calibration does once it has found them.
+    var didLockGains: (@Sendable () async -> Void)?
+    /// Called before each answer to `isoRange`.
+    var willReportISORange: (@Sendable () async -> Void)?
 
     init(grayWorld: WhiteBalanceGains = WhiteBalanceGains(red: 1, green: 1, blue: 1)) {
         self.grayWorld = grayWorld
@@ -307,7 +311,12 @@ final class FakeCaptureDeviceProviding: CaptureDeviceProviding, @unchecked Senda
     var uniqueID: String { "fake.device" }
     var activeFormatSize: Size { Size(width: 1280, height: 960) }
     var supportedSizes: [Size] { [Size(width: 1280, height: 960)] }
-    var isoRange: ClosedRange<Float> { 30...3200 }
+    var isoRange: ClosedRange<Float> {
+        get async {
+            await willReportISORange?()
+            return 30...3200
+        }
+    }
     var exposureDurationRangeNs: ClosedRange<Int64> { 1_000_000...33_333_333 }
     var maxWhiteBalanceGain: Float { 4.0 }
     var minAvailableVideoZoomFactor: Double { 1.0 }
@@ -330,7 +339,10 @@ final class FakeCaptureDeviceProviding: CaptureDeviceProviding, @unchecked Senda
     func setContinuousAutoExposure() async throws {}
     func setFocusModeLocked(lensPosition: Float) async throws { lastLockedLensPosition = lensPosition }
     func setContinuousAutoFocus() async throws {}
-    func setWhiteBalanceModeLocked(gains: WhiteBalanceGains) async throws { set(gains) }
+    func setWhiteBalanceModeLocked(gains: WhiteBalanceGains) async throws {
+        set(gains)
+        await didLockGains?()
+    }
     func setContinuousAutoWhiteBalance() async throws { set(grayWorld) }
     func setWhiteBalanceLocked() async throws {}
     func setWhiteBalanceModeLockedToPresetAwaitingApply(_ preset: WhiteBalancePreset) async -> CMTime { .invalid }

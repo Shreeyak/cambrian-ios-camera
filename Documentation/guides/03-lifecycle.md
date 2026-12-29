@@ -60,11 +60,12 @@ backgrounding cannot outrun an in-flight recording's finalize.
 
 ## Interruptions are automatic
 
-While the OS owns the device — a phone call, another app taking the camera,
-Control Center — CameraKit detects the interruption, recovers when it ends, and
-re-arms its watchdogs. The host keeps forwarding its own phase; it does not need
-to detect or handle interruptions. Observe the recovery through the state stream
-([09-observing-state-and-errors](09-observing-state-and-errors.md)).
+While the OS owns the device — a phone call, Control Center — CameraKit detects
+the interruption, recovers when it ends, and re-arms its watchdogs. The host
+keeps forwarding its own phase; it does not need to detect or handle
+interruptions. Observe the recovery through the state stream
+([09-observing-state-and-errors](09-observing-state-and-errors.md)), which also says when the host has to open
+the camera again: after another app took it, or when recovery gave up.
 
 ## Reference integration
 

@@ -139,8 +139,11 @@ extension CameraEngine {
             disarmWatchdogsAsync()
         case .background:
             // Field-guide §5 ordered suspend: gate close (synchronous, before any
-            // suspending step) → disarm + cancel retry → finalize any active
-            // recording → drain → stopRunning. After each suspending step a
+            // suspending step) → disarm → finalize any active recording → drain →
+            // stopRunning. A pending recovery retry stays scheduled: nothing would
+            // start it again, and its reopen ends in `.paused` without starting the
+            // session (ADR-09: building a pipeline submits no GPU work).
+            // After each suspending step a
             // latest-intent-wins re-check (F1) aborts a superseded reconcile
             // before it applies stale work — a `.background` straggled by a
             // completing `.active` must not stop the session `.active` just kept
@@ -153,8 +156,6 @@ extension CameraEngine {
             disarmWatchdogsAsync()
             lifecycleTestHook?.actions.append("disarm")
             await parkBackgroundReconcileIfArmed()
-            guard generation == reconcileGeneration else { return }
-            await recovery?.cancelPendingRetry()
             guard generation == reconcileGeneration else { return }
             if recording != nil {
                 _ = await finalizeActiveRecording()
