@@ -23,9 +23,17 @@ struct RecoveryReopenDeviceTests {
             configuration: OpenConfiguration(initialSettings: CameraSettings(zoomRatio: 1.0)))
         let frames = try await Self.subscribe(to: engine)
         defer { frames.task.cancel() }
-        try await engine.updateSettings(CameraSettings(zoomRatio: 2.0))
-        await engine.setProcessingParams(ProcessingParameters(brightness: 0.1))
+        try await engine.updateSettings(
+            CameraSettings(wbMode: .manual, wbGainR: 1.9, wbGainG: 1.0, wbGainB: 1.7, zoomRatio: 2.0))
+        var grade = ProcessingParameters(brightness: 0.1)
+        grade.wbChromaR = 1.1
+        grade.wbChromaEnabled = true
+        await engine.setProcessingParams(grade)
         let faultedSession = await engine.cameraSession
+        // Unlocks the camera behind the engine's back, so that the lock read after the
+        // reopen can only come from the reopen.
+        let device = try #require(faultedSession?.device)
+        try await faultedSession?.applySettings(CameraSettings(wbMode: .auto), on: device)
         let indexBefore = await frames.log.lastIndex
 
         await engine._postSessionEventForTest(.runtimeError("forced by test"))
@@ -37,13 +45,21 @@ struct RecoveryReopenDeviceTests {
         #expect(await frames.log.indexWentBack == false)
         #expect(await engine._captureWatchdogArmedTokenForTest != nil)
         #expect(await engine.currentSettingsSnapshot()?.zoomRatio == 2.0)
-        #expect(await engine.currentProcessingParametersSnapshot()?.brightness == 0.1)
+        #expect(await engine.currentProcessingParametersSnapshot() == grade)
+        let reopenedDevice = try #require(await engine.cameraSession?.device)
+        #expect(
+            await Self.within(seconds: 5) {
+                guard let gains = await reopenedDevice.readSnapshot()?.whiteBalanceGains else {
+                    return false
+                }
+                return abs(gains.red - 1.9) < 0.02 && abs(gains.blue - 1.7) < 0.02
+            })
         let seen = await states.states
         // The second `.streaming` is `reconcile()`'s label, as after an interruption.
         #expect(seen == [.streaming, .recovering, .streaming, .streaming])
 
         await engine.setProcessingParams(.identity)
-        try await engine.updateSettings(CameraSettings(zoomRatio: 1.0))
+        try await engine.updateSettings(CameraSettings(wbMode: .auto, zoomRatio: 1.0))
         await engine.close()
     }
 

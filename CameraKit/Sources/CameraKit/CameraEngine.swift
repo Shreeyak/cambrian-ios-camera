@@ -579,8 +579,10 @@ public actor CameraEngine {
         //     first, as `.otherInterruptionEnded` does. A fault raised by the new
         //     session keeps the state: its retry is already scheduled.
         if fromRecovery {
-            guard cameraSession === session else { throw EngineError.notOpen }
             let newFaults = await recovery?.attempt ?? 0
+            // No suspension between this check and `reconcile()`, which would publish
+            // `.streaming` for an engine that `close()` has already closed.
+            guard cameraSession === session else { throw EngineError.notOpen }
             if newFaults == 0, stateMachine.current == .recovering {
                 publishState(.streaming, kind: .event)
             }
