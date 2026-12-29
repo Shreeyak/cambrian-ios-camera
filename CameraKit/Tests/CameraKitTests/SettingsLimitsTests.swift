@@ -87,8 +87,11 @@ struct SettingsLimitsTests {
 /// How the engine answers values out of range, on a stand-in camera.
 ///
 /// It takes ISO 30 to 3200, exposures of 1 to 33.3 ms, zoom 1 to 8 and compensation -3 to 3.
-@Suite("SettingsRefusalTests")
+/// `.usesCamera` because the engine stores its settings, which `open()` in another suite reads.
+@Suite("SettingsRefusalTests", .serialized, .usesCamera)
 struct SettingsRefusalTests {
+
+    private let auto = CameraSettings(isoMode: .auto, exposureMode: .auto, zoomRatio: 1)
 
     private func engine() async throws -> CameraEngine {
         let engine = CameraEngine(initialPhase: .active)
@@ -106,7 +109,7 @@ struct SettingsRefusalTests {
         ])
     func updateSettingsRefuses(settings: CameraSettings) async throws {
         let engine = try await engine()
-        try await engine.updateSettings(CameraSettings(zoomRatio: 2))
+        try await engine.updateSettings(auto)
         let before = await engine.currentSettingsSnapshot()
         do {
             try await engine.updateSettings(settings)
@@ -136,6 +139,7 @@ struct SettingsRefusalTests {
         #expect(error.code == .settingsConflict)
         #expect(!error.isFatal)
         #expect(error.message.contains("ISO 5000") && error.message.contains("zoom 9"))
+        try await engine.updateSettings(auto)
     }
 }
 
@@ -210,6 +214,33 @@ struct FormatLimitsDeviceTests {
         try await Self.closeInAuto(engine)
     }
 
+    @Test(
+        "a resolution that does not take the settings in force is refused, and the camera streams on",
+        .enabled("this camera has no size with a lower highest ISO or zoom") { refusingSize != nil })
+    func refusesResolutionTheSettingsDoNotFit() async throws {
+        let (start, settings, refusing) = try #require(Self.refusingSize)
+        let engine = CameraEngine(initialPhase: .active)
+        _ = try await engine.open(
+            configuration: OpenConfiguration(captureResolution: start, targetFps: 30, initialSettings: settings))
+        #expect(await Self.deliversFrames(engine))
+        let camera = try #require(Self.camera)
+        let format = camera.activeFormat
+        let before = await engine.currentSettingsSnapshot()
+
+        do {
+            try await engine.setResolution(size: refusing)
+            Issue.record("expected settingsConflict")
+        } catch EngineError.settingsConflict(let reason) {
+            #expect(reason.contains("\(refusing.width)x\(refusing.height)"), "\(reason)")
+        }
+
+        #expect(camera.activeFormat == format)
+        #expect(await engine.currentSettingsSnapshot() == before)
+        #expect(await engine._currentStateForTest == .streaming)
+        #expect(await Self.deliversFrames(engine))
+        try await Self.closeInAuto(engine)
+    }
+
     @Test("a change of resolution keeps the manual exposure and the zoom")
     func resolutionChangeKeepsExposure() async throws {
         let engine = CameraEngine(initialPhase: .active)
@@ -254,6 +285,27 @@ struct FormatLimitsDeviceTests {
     /// The camera itself, to read what it does without going through the engine.
     private static var camera: AVCaptureDevice? {
         .default(.builtInWideAngleCamera, for: .video, position: .back)
+    }
+
+    /// A size with its highest ISO and zoom, and a size that does not take them, both at 30 fps.
+    private static var refusingSize: (start: Size, settings: CameraSettings, refusing: Size)? {
+        let sizes = Set(
+            (camera?.formats ?? []).map {
+                let dimensions = CMVideoFormatDescriptionGetDimensions($0.formatDescription)
+                return Size(width: Int(dimensions.width), height: Int(dimensions.height))
+            }
+        ).filter { $0.width >= 640 && $0.height >= 480 }
+        // A size that is not offered in the engine's pixel format or at 30 fps throws.
+        let limits = sizes.compactMap { try? CameraSession._limitsForTest(requestedSize: $0, targetFps: 30) }
+        for start in limits {
+            let settings = CameraSettings(
+                isoMode: .manual, iso: Int(start.iso.upperBound), exposureMode: .manual, exposureTimeNs: 5_000_000,
+                zoomRatio: start.zoom.upperBound)
+            for other in limits where (try? other.check(settings)) == nil {
+                return (start.size, settings, other.size)
+            }
+        }
+        return nil
     }
 
     /// The highest ISO of 1080p at 30 fps, with a 5 ms exposure that both rates take.
