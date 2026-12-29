@@ -103,6 +103,10 @@ class CameraEngine {
   /// EventChannel bridges are (re)established here first, so the streams keep
   /// delivering across an open/close/open cycle. Prefer a fresh instance per
   /// session, though (see the class-level convention).
+  ///
+  /// Also call it, without [close], when [stateStream] reports
+  /// [g.SessionState.closed] by itself: the camera failed and could not be
+  /// reopened, or another app had taken it. Texture ids then stay valid.
   Future<g.SessionCapabilities> open([g.OpenConfiguration? config]) {
     if (_ownsProductionStreams) _wireProductionStreams();
     return _guard(() => _api.open(config));
@@ -148,7 +152,18 @@ class CameraEngine {
 
   // MARK: - Streams
 
+  /// The camera's state changes.
+  ///
+  /// When the camera fails or stops delivering frames, the engine reopens it:
+  /// [g.SessionState.recovering], then [g.SessionState.streaming], which can
+  /// arrive twice. Until then, calls that need the camera throw
+  /// [CameraErrorCode.notOpen]. If the camera cannot be reopened the state
+  /// becomes [g.SessionState.closed]; call [open] to try again.
   Stream<g.SessionState> stateStream() => _stateStream;
+
+  /// Errors that no call threw. One with [CameraException.isFatal] is followed
+  /// by [g.SessionState.closed], which can arrive first because [stateStream]
+  /// is a separate channel.
   Stream<CameraException> errorStream() => _exceptionStream;
   Stream<g.StreamConfiguration> streamConfigurationStream() => _cfgStream;
   Stream<g.FrameResult> frameResultStream() => _frameStream;
@@ -222,6 +237,11 @@ class CameraEngine {
   Future<g.RecordingStart> startRecording(g.RecordingOptions options) =>
       _guard(() => _api.startRecording(options));
 
+  /// Stops the recording and returns the file's URI.
+  ///
+  /// Throws [CameraErrorCode.unknownError] if a crop or resolution change or the
+  /// recovery from a camera failure has already ended it; [recordingStateStream]
+  /// has then delivered the URI.
   Future<String> stopRecording() => _guard(_api.stopRecording);
 
   // MARK: - Calibration

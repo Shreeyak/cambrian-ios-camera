@@ -61,6 +61,17 @@ void main() {
       expect(ce.isFatal, false);
     });
 
+    test('the code unknownError is a known code, so its message is untouched',
+        () {
+      final pe = PlatformException(
+        code: 'unknownError',
+        message: 'recording was cancelled by a reconfiguration',
+      );
+      final ce = CameraException.fromPlatformException(pe);
+      expect(ce.code, CameraErrorCode.unknownError);
+      expect(ce.message, 'recording was cancelled by a reconfiguration');
+    });
+
     test('missing details maps isFatal to false', () {
       final pe = PlatformException(code: 'frameStall', message: 'x');
       final ce = CameraException.fromPlatformException(pe);

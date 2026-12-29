@@ -10,23 +10,39 @@ extension CambrianIosCameraPlugin: CameraEngineHostApi {
         configuration: OpenConfiguration?,
         completion: @escaping (Result<SessionCapabilities, any Error>) -> Void
     ) {
-        if engine != nil || isClosing {
-            // open() returns capabilities for a fresh session. A second open
-            // without close — or an open while a previous close is still tearing
-            // down — is a programming error the Dart facade surfaces.
-            completion(
-                .failure(
-                    PigeonError(
-                        code: "\(CameraErrorCode.invalidState)",
-                        message: "engine already open or closing; await close() before reopening",
-                        details: ["isFatal": false]
-                    )))
+        // open() returns capabilities for a fresh session. A second open without
+        // close — or an open while a previous open or close is still under way —
+        // is a programming error the Dart facade surfaces.
+        let refusal = PigeonError(
+            code: "\(CameraErrorCode.invalidState)",
+            message: "engine already open, opening or closing; await close() before reopening",
+            details: ["isFatal": false])
+        if isOpening || isClosing {
+            completion(.failure(refusal))
             return
         }
+        isOpening = true
+        let current = self.engine
         Task {
+            // An engine closes itself when recovery gives up and after another app
+            // had the camera. Dart then opens again without a close().
+            let hasClosedItself = await current?.currentStateSnapshot() == .closed
+            let mayOpen = await MainActor.run {
+                // A close() may have run during the read above.
+                guard !self.isClosing, self.engine === current, current == nil || hasClosedItself else {
+                    self.isOpening = false
+                    return false
+                }
+                self.discardEngine()
+                return true
+            }
+            guard mayOpen else {
+                completion(.failure(refusal))
+                return
+            }
             let phase = await Self.currentScenePhase()
             let cfg = configuration?.toCameraKit() ?? CameraKit.OpenConfiguration()
-            let engine = CameraKit.CameraEngine(initialPhase: phase)
+            let engine = self.makeEngine(phase)
             do {
                 let caps = try await engine.open(configuration: cfg)
                 // Texture registry access must happen on the platform/main
@@ -36,14 +52,30 @@ extension CambrianIosCameraPlugin: CameraEngineHostApi {
                 // forwarder Tasks now that the engine exists.
                 await MainActor.run {
                     self.engine = engine
+                    self.isOpening = false
                     self.startStreamForwarders()
                     self.armPendingTextures()  // Per spec §3: pre-open textures wire subscribers now.
                 }
                 completion(.success(caps.toPigeon()))
             } catch {
+                await MainActor.run { self.isOpening = false }
                 completion(.failure(error.asPigeonError()))
             }
         }
+    }
+
+    /// Lets go of an engine that closed itself, so that the next one can take over.
+    ///
+    /// The textures stay registered under their ids; `armPendingTextures()` hands them the
+    /// next engine.
+    private func discardEngine() {
+        for task in streamTasks { task.cancel() }
+        streamTasks = []
+        for (texture, subscriber) in textures.values {
+            texture.setEngine(nil)
+            subscriber.cancel()
+        }
+        engine = nil
     }
 
     func close(completion: @escaping (Result<Void, any Error>) -> Void) {

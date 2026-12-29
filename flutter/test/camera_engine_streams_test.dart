@@ -35,6 +35,21 @@ void main() {
       await sub.cancel();
     });
 
+    test('a recovery passes through whole, repeated state included', () async {
+      final ctrl = CameraEngineStreamsTesting.stateSource(engine);
+      final values = <g.SessionState>[];
+      final sub = engine.stateStream().listen(values.add);
+      const recovery = [
+        g.SessionState.recovering,
+        g.SessionState.streaming,
+        g.SessionState.streaming,
+      ];
+      recovery.forEach(ctrl.add);
+      await pumpEventQueue();
+      expect(values, recovery);
+      await sub.cancel();
+    });
+
     test('two subscribers both receive events', () async {
       final ctrl = CameraEngineStreamsTesting.stateSource(engine);
       final a = <g.SessionState>[];
