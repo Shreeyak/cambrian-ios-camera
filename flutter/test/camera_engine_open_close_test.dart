@@ -65,6 +65,50 @@ void main() {
     });
   });
 
+  test('open() without close() keeps one connection to the event streams',
+      () async {
+    const events = 'dev.flutter.pigeon.cambrian_ios_camera.CameraEventApi';
+    final messenger = TestWidgetsFlutterBinding.ensureInitialized()
+        .defaultBinaryMessenger;
+    messenger.setMockDecodedMessageHandler<Object?>(
+      const BasicMessageChannel(
+          'dev.flutter.pigeon.cambrian_ios_camera.CameraEngineHostApi.open',
+          g.CameraEngineHostApi.pigeonChannelCodec),
+      (_) async => [_fakeCaps()],
+    );
+    var listens = 0;
+    MockStreamHandlerEventSink? states;
+    for (final name in [
+      'streamState',
+      'streamErrors',
+      'streamStreamConfigurations',
+      'streamFrameResults',
+      'streamRecordingStates',
+    ]) {
+      messenger.setMockStreamHandler(
+        EventChannel('$events.$name', g.pigeonMethodCodec),
+        MockStreamHandler.inline(onListen: (_, sink) {
+          listens++;
+          if (name == 'streamState') states = sink;
+        }),
+      );
+    }
+    final camera = CameraEngine();
+    final seen = <g.SessionState>[];
+    final sub = camera.stateStream().listen(seen.add);
+
+    await camera.open();
+    states!.success(g.SessionState.closed);
+    await pumpEventQueue();
+    await camera.open();
+    states!.success(g.SessionState.streaming);
+    await pumpEventQueue();
+
+    expect(listens, 5);
+    expect(seen, [g.SessionState.closed, g.SessionState.streaming]);
+    await sub.cancel();
+  });
+
   group('close()', () {
     test('delegates to HostApi', () async {
       when(api.close()).thenAnswer((_) async {});

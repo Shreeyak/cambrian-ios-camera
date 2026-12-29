@@ -298,6 +298,6 @@ These land in `v2.3.0`.
   could turn the camera on again, or disturb the session of your next `open()`.
 - **Dart: `open()` works after the engine closed itself**, because recovery gave up or
   another app had taken the camera. Previously it threw `CameraErrorCode.invalidState`
-  until you called `close()`. Preview texture ids stay valid; `close()` still ends them.
+  until you called `close()`. Preview texture ids stay valid.
 - **Dart: the message of a `CameraErrorCode.unknownError` that the plugin itself sends**
   no longer starts with `unknown adapter code "unknownError":`.
