@@ -69,7 +69,8 @@ Neither case needs any action from the host. Two others end with
 
 - Recovery gave up after several attempts (`maxRetriesExceeded`).
 - Another app took the camera (`cameraInUse`). The state is
-  ``SessionState/error`` until that app releases the camera.
+  ``SessionState/error`` until iOS reports the end of an interruption. That can
+  come before the other app releases the camera, and opening can then fail again.
 
 Then call ``CameraEngine/open(configuration:)`` again, and subscribe to the frame
 lanes and ``CameraEngine/frameResultStream()`` again, because those have ended.

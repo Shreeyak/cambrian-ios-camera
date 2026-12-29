@@ -292,9 +292,10 @@ These land in `v2.3.0`.
   `.maxRetriesExceeded`, the frame lanes throw it, and the state becomes `.closed`.
   Previously the state could stay `.recovering`. Call `open()` to try again; no `close()`
   is needed first.
-- **When another app has taken the camera and releases it, the state becomes `.closed`**,
-  after a fatal `.cameraInUse` and `.error`. Previously it could become `.streaming` with
-  no frames, and `open()` was refused. Call `open()` to go on.
+- **After another app has taken the camera, the state becomes `.closed`** when iOS reports
+  the end of the interruption. A fatal `.cameraInUse` and `.error` come first. Previously
+  it could become `.streaming` with no frames, and `open()` was refused. Call `open()` to
+  go on; it can fail again while the other app still has the camera.
 - **`frameResultStream()` finishes when the engine closes itself**, as it does after your
   own `close()`. Call it again after `open()`. The other four streams go on.
 - **After an interruption, `.streaming` can appear without frames.** iOS also interrupts

@@ -40,11 +40,12 @@ after the reopen; the resolution, crop, settings and colour grade come back.
   `CameraErrorCode.notOpen`.
 
 If the camera cannot be reopened, `errorStream()` delivers a fatal
-`maxRetriesExceeded` and the state becomes `closed`. The same happens, with
-`cameraInUse`, after another app took the camera and released it. Then call `open()`
-on the same `CameraEngine`; do not call `close()` first, because that ends the
-texture ids. State and errors travel on separate channels, so `closed` can arrive
-before the error.
+`maxRetriesExceeded` and the state becomes `closed`. When another app takes the camera,
+the error is `cameraInUse`, the state becomes `error`, and `closed` follows when iOS
+reports the end of the interruption. Then call `open()` on the same `CameraEngine`; it
+can fail again while the other app still has the camera. Do not call `close()` first,
+because that ends the texture ids. State and errors travel on separate channels, so
+`closed` can arrive before the error.
 
 ```dart
 engine.stateStream().listen((state) async {
