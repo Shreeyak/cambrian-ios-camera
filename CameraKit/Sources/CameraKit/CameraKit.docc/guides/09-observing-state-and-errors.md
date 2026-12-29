@@ -71,8 +71,9 @@ Neither case needs any action from the host. Two others end with
 - Another app took the camera (`cameraInUse`). The state is
   ``SessionState/error`` until that app releases the camera.
 
-Then call ``CameraEngine/open(configuration:)`` again and subscribe to the frame
-lanes again. The two streams are independent, so ``SessionState/closed`` can
+Then call ``CameraEngine/open(configuration:)`` again, and subscribe to the frame
+lanes and ``CameraEngine/frameResultStream()`` again, because those have ended.
+The state and error streams are independent, so ``SessionState/closed`` can
 reach you before the error does.
 
 ## FrameResult versus FrameSet
