@@ -119,6 +119,14 @@ public actor CameraEngine {
     // Read-and-cleared at the top of `open()`.
     private var pendingRecoveryReopen = false
 
+    // The coordinator whose reopen is under way. A recovery teardown moves it here from
+    // `recovery`, so that late faults from the outgoing session reach no coordinator while
+    // a reopen that throws is still retried. Released by the reopen or by `close()`.
+    private var reopeningRecovery: RecoveryCoordinator?
+
+    // Test-only: how many of the next recovery reopens throw.
+    var recoveryReopenFailuresForTest = 0
+
     // Test-only override for the first-frame deadline (seconds); `nil` = the
     // `Constants.firstFrameTimeoutSeconds` default. Set to a tiny value to force
     // the timeout path deterministically. See `_setFirstFrameTimeoutForTest`.
@@ -356,7 +364,16 @@ public actor CameraEngine {
             fullRestartCount = 0
         }
         lastOpenConfiguration = configuration
-        guard !isOpen else { throw EngineError.alreadyOpen }
+        // Recovery reopens an engine that is still open (`.recovering`) but has no session.
+        guard !isOpen || (fromRecovery && isAwaitingRecoveryReopen) else {
+            throw EngineError.alreadyOpen
+        }
+        #if DEBUG
+        if fromRecovery, recoveryReopenFailuresForTest > 0 {
+            recoveryReopenFailuresForTest -= 1
+            throw EngineError.sessionLifecycleTimeout
+        }
+        #endif
         CameraKitLog.notice(.engine, "open: requesting camera permission")
 
         // 1. Camera permission (ADR-32: permission check uses AVFoundation directly —
@@ -370,6 +387,8 @@ public actor CameraEngine {
         //     default is .none).
         let photosStatus = await PhotosLibraryClient.authorizationProvider()
         CameraKitLog.notice(.engine, "open: photos auth status=\(photosStatus.rawValue)")
+        // The host may have closed the engine during the two requests above.
+        if fromRecovery, !isAwaitingRecoveryReopen { throw EngineError.notOpen }
 
         // 2. Set up queues and delegates.
         let session = CameraSession()
@@ -424,8 +443,12 @@ public actor CameraEngine {
         self.configuredCrop = openCrop
         self.cropEnabled = (openCrop != nil)
         currentTrackerHeight = configuration.trackerHeight
-        nextFrameNumber = 0
-        recordingEndedByChange = false
+        // A recovery reopen continues the session: `Frame.index` keeps rising, and a later
+        // `stopRecording()` still learns that recovery ended the recording.
+        if !fromRecovery {
+            nextFrameNumber = 0
+            recordingEndedByChange = false
+        }
         let pipeline = try makePipeline(
             captureSize: captureSize, outputSize: openOutputSize, cropOrigin: openCropOrigin)
 
@@ -458,6 +481,10 @@ public actor CameraEngine {
 
         // Install KVO ingest so `lastSnapshot` is populated for Rule 3.
         await device.installKVOIngest()
+        if fromRecovery, cameraSession !== session {
+            await device.cancelKVO()
+            throw EngineError.notOpen
+        }
 
         // 7. Stage 09: watchdogs + recovery coordinator. Construct the pair +
         //    coordinator here (reconcile()/armWatchdogs reference self.watchdogs);
@@ -491,6 +518,7 @@ public actor CameraEngine {
             }
         )
         self.recovery = RecoveryCoordinator(clock: clock, hooks: hooks)
+        reopeningRecovery = nil
 
         startAEMonitor(device: device)
         startSnapshotForwarder(device: device)
@@ -501,8 +529,18 @@ public actor CameraEngine {
         //     caller is authoritative (Phase-3 Flutter open(cameraId, settings) maps
         //     here directly). When initialSettings is nil, fall back to the
         //     existing dev-harness persisted-settings restore.
-        if let initial = configuration.initialSettings {
-            try await self.updateSettings(initial)
+        // A recovery reopen restores the latest settings, a white-balance lock included,
+        // not the ones the host opened with.
+        let initialSettings =
+            fromRecovery ? currentSettings ?? configuration.initialSettings : configuration.initialSettings
+        if let initial = initialSettings {
+            do {
+                try await self.updateSettings(initial)
+            } catch {
+                // The session is already stored, so a recovery reopen carries on without them.
+                guard fromRecovery else { throw error }
+                CameraKitLog.error(.engine, "[recovery] settings not restored: \(error)")
+            }
         } else if let persisted = SettingsPersistence.load() {
             // Apply persisted settings if any. Clamp ISO to the device's current range
             // before restoring — a stored ISO from a different session can exceed the new
@@ -535,6 +573,18 @@ public actor CameraEngine {
         //     clobber the gated phases' `.paused` back to `.streaming` (the old
         //     background-launch label-vs-gate mismatch). open() reaches here at
         //     `.closed`, so the `.opening → .paused` defer rider does not bite.
+        //
+        //     A recovery reopen reaches here at `.recovering`, where `reconcile()`
+        //     neither starts the session nor arms the watchdogs, so clear that state
+        //     first, as `.otherInterruptionEnded` does. A fault raised by the new
+        //     session keeps the state: its retry is already scheduled.
+        if fromRecovery {
+            guard cameraSession === session else { throw EngineError.notOpen }
+            let newFaults = await recovery?.attempt ?? 0
+            if newFaults == 0, stateMachine.current == .recovering {
+                publishState(.streaming, kind: .event)
+            }
+        }
         await reconcile()
 
         // Apply persisted ProcessingParameters if any (07-settings.md §Persistence).
@@ -653,7 +703,15 @@ public actor CameraEngine {
         fpsWindowStartMs = 0
         fpsFrameCount = 0
         fpsLowStreak = 0
-        await recovery?.cancelPendingRetry()
+        // A recovery teardown runs inside the coordinator's retry task: cancelling it here
+        // would cut the settle delay short, and releasing it would end the retries.
+        if preserveConsumers {
+            reopeningRecovery = recovery ?? reopeningRecovery
+        } else {
+            await recovery?.cancelPendingRetry()
+            await reopeningRecovery?.cancelPendingRetry()
+            reopeningRecovery = nil
+        }
         watchdogs = nil
         recovery = nil
         guard isOpen else { return }
@@ -668,6 +726,7 @@ public actor CameraEngine {
         // and for the host to open a new session, which is not this call's to end. A nil
         // session is one a recovery teardown removed; a close must still complete then.
         guard isOpen, cameraSession === session || cameraSession == nil else { return }
+        if preserveConsumers { saveNextFrameNumber() }
         // All of this session's state is cleared before the awaits below. An overlapping
         // close can finish during them, and the state then belongs to a newer session.
         cameraSession = nil
@@ -914,9 +973,7 @@ public actor CameraEngine {
             CameraKitLog.warning(
                 .engine, "[recovery] quick reopen \(recoveryReopensWithoutFrame)/\(maxQuick)")
             await teardown(preserveConsumers: true)
-            guard isAwaitingRecoveryReopen else { return }
-            pendingRecoveryReopen = true
-            _ = try await open(configuration: configuration)
+            try await reopenForRecovery(configuration: configuration)
             return
         }
         if fullRestartCount < maxRestarts {
@@ -937,9 +994,7 @@ public actor CameraEngine {
             await teardown(preserveConsumers: true)
             try? await clock.sleep(
                 milliseconds: Int(Constants.fullRestartSettleSeconds * 1000))
-            guard isAwaitingRecoveryReopen else { return }
-            pendingRecoveryReopen = true
-            _ = try await open(configuration: configuration)
+            try await reopenForRecovery(configuration: configuration)
             return
         }
         CameraKitLog.error(
@@ -953,6 +1008,20 @@ public actor CameraEngine {
         // Full close: failAllLanes already fired via publishError(isFatal); release
         // the rest. No reopen — the loop stops here.
         await close()
+    }
+
+    /// The open half of a recovery reopen.
+    ///
+    /// Does nothing, and swallows a failed open, once the host has closed the engine.
+    private func reopenForRecovery(configuration: OpenConfiguration) async throws {
+        guard isAwaitingRecoveryReopen else { return }
+        pendingRecoveryReopen = true
+        do {
+            _ = try await open(configuration: configuration)
+        } catch {
+            guard isAwaitingRecoveryReopen else { return }
+            throw error
+        }
     }
 
     /// Whether recovery's teardown still stands, so its reopen may go ahead.

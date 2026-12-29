@@ -264,6 +264,8 @@ func _suppressFrameDeliveryForTest(_ on: Bool) {
 ⋮----
 func _triggerRecoveryReopenForTest() async throws {
 ⋮----
+func _failRecoveryReopensForTest(_ count: Int) {
+⋮----
 func _setRecoveryBudgetsForTest(maxQuick: Int, maxFullRestarts: Int) {
 ⋮----
 func _markOpenForTest() {
@@ -369,6 +371,10 @@ private var firstFrameContinuation: CheckedContinuation<Bool, Never>?
 ⋮----
 private var pendingRecoveryReopen = false
 ⋮----
+private var reopeningRecovery: RecoveryCoordinator?
+⋮----
+var recoveryReopenFailuresForTest = 0
+⋮----
 var firstFrameTimeoutOverride: Double?
 ⋮----
 private var recoveryReopensWithoutFrame = 0
@@ -454,8 +460,12 @@ let pair = WatchdogPair(gpu: gpu, capture: cap)
 ⋮----
 let hooks = RecoveryCoordinator.Hooks(
 ⋮----
+let initialSettings =
+⋮----
 let deviceIsoRange = await device.isoRange
 var clamped = persisted
+⋮----
+let newFaults = await recovery?.attempt ?? 0
 ⋮----
 let effectiveWB = currentSettings?.wbMode ?? .auto
 ⋮----
@@ -520,6 +530,8 @@ private func firstFrameTimedOut() {
 func performRecoveryReopen(configuration: OpenConfiguration) async throws {
 let maxQuick = recoveryMaxRetriesOverride ?? Constants.recoveryQuickReopens
 let maxRestarts = maxFullRestartsOverride ?? Constants.maxFullRestarts
+⋮----
+private func reopenForRecovery(configuration: OpenConfiguration) async throws {
 ⋮----
 private var isAwaitingRecoveryReopen: Bool { isOpen && cameraSession == nil }
 ⋮----

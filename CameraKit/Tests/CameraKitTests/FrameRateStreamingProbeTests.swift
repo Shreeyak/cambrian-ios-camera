@@ -186,7 +186,7 @@ struct FrameRateStreamingProbeTests {
         // Non-terminal escalation (linear): 2 quick + 1 full restart = 3 reopens.
         // The subscription MUST survive every one (restart is transparent).
         for _ in 1...3 {
-            try? await engine._triggerRecoveryReopenForTest()
+            try await engine._triggerRecoveryReopenForTest()
             #expect(engine.consumers.subscriberCount(for: .primary) == 1)
         }
         // The 4th reopen is the terminal fatal → failAllLanes → subscriber removed.

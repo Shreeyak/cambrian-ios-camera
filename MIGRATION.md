@@ -264,3 +264,17 @@ These land in `v2.3.0`.
   throw `EngineError.calibrationInProgress`.
 - **New: `CameraFrameMetadata.exposure` and `.device`** give the exposure of the frame
   itself and the newest reading of the camera's settings, with every frame.
+
+---
+
+## 6. Changes after v2.3.0
+
+- **Fault recovery reopens the camera.** In v2.3.0 and earlier, the engine's own reopen
+  after a stall or a runtime error threw `EngineError.alreadyOpen`. The state stayed
+  `.recovering` and no more frames arrived until you called `close()` and `open()`. Now
+  frames resume for the same subscribers and `Frame.index` keeps rising.
+- **`stateStream()` after a recovery** shows `.recovering`, then `.streaming` twice, as it
+  does after an interruption.
+- **A recovery reopen uses your `OpenConfiguration` for the resolution and crop**, so
+  call `setResolution` or `setCropRegion` again if you had changed them. Camera settings,
+  white-balance lock and colour grade are restored as they were.

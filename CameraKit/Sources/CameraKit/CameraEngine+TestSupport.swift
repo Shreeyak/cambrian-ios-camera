@@ -31,6 +31,12 @@ extension CameraEngine {
         try await performRecoveryReopen(configuration: lastOpenConfiguration ?? OpenConfiguration())
     }
 
+    // Test-only: make the next `count` recovery reopens throw, as a camera that is not
+    // yet available would.
+    func _failRecoveryReopensForTest(_ count: Int) {
+        recoveryReopenFailuresForTest = count
+    }
+
     // Test-only: shrink the escalation budgets so a test reaches the terminal fatal
     // in a few reopens instead of ~24.
     func _setRecoveryBudgetsForTest(maxQuick: Int, maxFullRestarts: Int) {
