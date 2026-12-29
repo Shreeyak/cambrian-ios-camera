@@ -333,17 +333,7 @@ final actor LiveCaptureDevice: CaptureDeviceProviding {
         avDevice.activeFormat.minISO...avDevice.activeFormat.maxISO
     }
 
-    var exposureDurationRangeNs: ClosedRange<Int64> {
-        // Guard non-finite CMTimes: a non-materialized activeFormat (seen under
-        // `xcodebuild test`) yields NaN/inf durations, and `Int64(_:)` traps on
-        // those. Fall back to a collapsed bound rather than crash. See
-        // `CMTime.finiteNanoseconds`.
-        let minNs = avDevice.activeFormat.minExposureDuration.finiteNanoseconds ?? 0
-        let maxNs = avDevice.activeFormat.maxExposureDuration.finiteNanoseconds ?? minNs
-        // `lo...hi` traps if lo > hi; order defensively (a non-finite max above
-        // collapses to minNs, but a malformed format could still invert them).
-        return Swift.min(minNs, maxNs)...Swift.max(minNs, maxNs)
-    }
+    var exposureDurationRangeNs: ClosedRange<Int64> { avDevice.activeFormat.exposureDurationRangeNs }
 
     var maxWhiteBalanceGain: Float { avDevice.maxWhiteBalanceGain }
 
@@ -358,8 +348,7 @@ final actor LiveCaptureDevice: CaptureDeviceProviding {
     func unlockForConfiguration() { avDevice.unlockForConfiguration() }
 
     func setIsoExposureManual(durationNs: Int64, iso: Float) throws {
-        let duration = CMTimeMake(value: durationNs, timescale: 1_000_000_000)
-        avDevice.setExposureModeCustom(duration: duration, iso: iso, completionHandler: nil)
+        try avDevice.setCustomExposure(durationNs: durationNs, iso: iso)
     }
 
     func setContinuousAutoExposure() throws {
@@ -374,6 +363,12 @@ final actor LiveCaptureDevice: CaptureDeviceProviding {
     /// signal to callers — awaiting this call resolves only once the lens
     /// has physically settled.
     func setFocusModeLocked(lensPosition: Float) async throws {
+        // Raises for a position outside 0...1, and on a camera whose lens cannot be set.
+        guard avDevice.isLockingFocusWithCustomLensPositionSupported, (0...1).contains(lensPosition) else {
+            throw EngineError.settingsConflict(
+                reason: "The camera does not take lens position \(lensPosition) (allowed: 0 to 1, "
+                    + "on a camera with a movable lens).")
+        }
         _ = await focusApplyAwait(avDevice: avDevice, lensPosition: lensPosition)
     }
 
@@ -383,9 +378,10 @@ final actor LiveCaptureDevice: CaptureDeviceProviding {
     }
 
     func setWhiteBalanceModeLocked(gains: WhiteBalanceGains) throws {
-        let avGains = AVCaptureDevice.WhiteBalanceGains(
-            redGain: gains.red, greenGain: gains.green, blueGain: gains.blue)
-        avDevice.setWhiteBalanceModeLocked(with: avGains, completionHandler: nil)
+        guard avDevice.isLockingWhiteBalanceWithCustomDeviceGainsSupported else {
+            throw EngineError.settingsConflict(reason: "The camera does not take manual white-balance gains.")
+        }
+        avDevice.setWhiteBalanceModeLocked(with: avDevice.supportedGains(gains), completionHandler: nil)
     }
 
     func setContinuousAutoWhiteBalance() throws {
@@ -411,9 +407,7 @@ final actor LiveCaptureDevice: CaptureDeviceProviding {
     }
 
     func setWhiteBalanceModeLockedToGainsAwaitingApply(_ gains: WhiteBalanceGains) async -> CMTime {
-        let avGains = AVCaptureDevice.WhiteBalanceGains(
-            redGain: gains.red, greenGain: gains.green, blueGain: gains.blue)
-        return await wbApplyAwait(avDevice: avDevice, kind: .gains(avGains))
+        return await wbApplyAwait(avDevice: avDevice, kind: .gains(avDevice.supportedGains(gains)))
     }
 
     func awaitAESettled() async {
@@ -421,11 +415,11 @@ final actor LiveCaptureDevice: CaptureDeviceProviding {
     }
 
     func setZoomFactor(_ factor: Double) throws {
-        avDevice.videoZoomFactor = CGFloat(factor)
+        try avDevice.setCheckedZoomFactor(factor)
     }
 
     func setExposureCompensation(_ steps: Int) throws {
-        avDevice.setExposureTargetBias(Float(steps), completionHandler: nil)
+        try avDevice.setCheckedExposureTargetBias(Float(steps))
     }
 
     func setVideoFrameDurationRange(minFrameDurationFps: Int, maxFrameDurationFps: Int) throws {
@@ -533,6 +527,11 @@ private func wbApplyAwait(
     avDevice: AVCaptureDevice,
     kind: WBApplyKind
 ) async -> CMTime {
+    // The gains setter raises on a camera without this.
+    guard avDevice.isLockingWhiteBalanceWithCustomDeviceGainsSupported else {
+        CameraKitLog.error(.engine, "the camera does not take a manual white balance")
+        return .invalid
+    }
     nonisolated(unsafe) let dev = avDevice
 
     return await withCheckedContinuation { (cont: CheckedContinuation<CMTime, Never>) in

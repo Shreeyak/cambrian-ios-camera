@@ -357,6 +357,10 @@ public actor CameraEngine {
     /// - Throws: `EngineError.alreadyOpen` if already open.
     /// - Throws: `EngineError.cameraDenied` if permission not granted.
     /// - Throws: `EngineError.noBackCamera` if no back camera found.
+    /// - Throws: `EngineError.settingsConflict` if the camera does not offer the requested
+    ///   resolution or frame rate, or if the settings do not fit them. The settings are
+    ///   `initialSettings` merged onto those in force before the last `close()`. The camera and
+    ///   the engine's settings are then unchanged, so `open` works with the earlier configuration.
     /// - Throws: `EngineError.metal(_:)` if MetalPipeline fails to initialise.
     public func open(configuration: OpenConfiguration = OpenConfiguration()) async throws
         -> SessionCapabilities
@@ -409,6 +413,11 @@ public actor CameraEngine {
         // 3. Configure the session on sessionQueue (ADR-07, ADR-30).
         //    session.configure() runs synchronously on the queue; the closure only
         //    touches session internals — no actor re-entry.
+        //    The settings to come are checked first, against the format that is about to be
+        //    chosen. A recovery reopen is not refused: it moves them into range (step 9a).
+        let settingsToCome =
+            fromRecovery
+            ? nil : configuration.initialSettings.map(mergedOntoCurrentSettings) ?? currentSettings
         let (device, captureSize): (any CaptureDeviceProviding, Size) = try session.sessionQueue.sync {
             // Validate-and-apply the requested capture resolution against the device's
             // supported formats (camera-crop-config D1): unsupported → settingsConflict;
@@ -419,7 +428,10 @@ public actor CameraEngine {
                 requestedSize: configuration.captureResolution,
                 targetFps: configuration.targetFps ?? Constants.frameRateTargetFPS,
                 orientationAngleDeg: configuration.captureOrientationAngleDeg,
-                photoQualityPrioritization: configuration.photoQualityPrioritization)
+                photoQualityPrioritization: configuration.photoQualityPrioritization,
+                checkSettings: { limits in
+                    if let settingsToCome { try limits.check(SettingsCoupling.coupled(settingsToCome)) }
+                })
         }
 
         // 4. Metal pipeline.
@@ -538,12 +550,12 @@ public actor CameraEngine {
         } else if let initial = configuration.initialSettings {
             try await self.updateSettings(initial)
         } else if let persisted = SettingsPersistence.load() {
-            // Apply persisted settings if any. Clamp ISO to the device's current range
-            // before restoring — a stored ISO from a different session can exceed the new
-            // device's max, causing a settingsConflict throw that silently aborts the entire
-            // restore including zoom and focus. Swallow remaining failures (Rule 3).
+            // Apply persisted settings if any, moved into this format's range: they can come
+            // from a session in another format, and one value out of range would make
+            // `updateSettings` refuse all of them. Swallow remaining failures (Rule 3).
             do {
-                try await self.updateSettings(Self.clampingISO(of: persisted, to: await device.isoRange))
+                let limits = await SettingsLimits(activeOn: device, fps: session.lockedFps)
+                try await self.updateSettings(limits.clamping(persisted))
             } catch {
                 // intentional — don't block open() on a transient Rule 3
             }
@@ -1147,38 +1159,16 @@ public actor CameraEngine {
         // 1. Merge onto prior state, then promote a single-field manual request
         //    so it pins both ISO and exposure (iOS couples them in one
         //    setIsoExposureManual call — measurements 2026-05-20 §1, case #4).
-        let prior = currentSettings ?? CameraSettings()
-        let merged = SettingsCoupling.promoteSingleFieldManual(
-            request: settings,
-            merged: settings.merging(onto: prior))
+        let merged = mergedOntoCurrentSettings(settings)
 
         // 2. Couple (Rules 1/2/3). Reads the last KVO snapshot for Rule 3.
         let latched = await device.lastSnapshot
         let resolved = try SettingsCoupling.apply(rules: merged, latched: latched)
 
-        // 3. Range-validate against the device's supported ranges (brief §7).
-        let isoRange = await device.isoRange
-        let sensorExpRange = await device.exposureDurationRangeNs
-        // configurable-frame-rate: the locked frame rate caps the max usable exposure
-        // at 1/targetFps — a frame's exposure cannot exceed its frame duration. Bound
-        // the valid exposure range by that ceiling and reject beyond it (no silent
-        // clamp); a longer exposure needs a lower targetFps opened via OpenConfiguration.
-        let expRange = Self.fpsConstrainedExposureRange(
-            sensorRange: sensorExpRange, lockedFps: session.lockedFps)
-        if let iso = resolved.iso, !isoRange.contains(Float(iso)) {
-            throw EngineError.settingsConflict(
-                reason: "iso=\(iso) outside supported range \(isoRange)")
-        }
-        if let exp = resolved.exposureTimeNs, !expRange.contains(exp) {
-            throw EngineError.settingsConflict(
-                reason:
-                    "exposureTimeNs=\(exp) outside supported range \(expRange) "
-                    + "(max is 1/\(session.lockedFps)s at the locked frame rate)")
-        }
-        if let focus = resolved.focusDistance, !(0.0...1.0).contains(focus) {
-            throw EngineError.settingsConflict(
-                reason: "focusDistance=\(focus) outside [0.0, 1.0]")
-        }
+        // 3. Range-validate against the device's supported ranges (brief §7), with no silent
+        // clamp. The locked frame rate caps the exposure at 1/targetFps
+        // (configurable-frame-rate); a longer one needs a lower targetFps at `open`.
+        try await SettingsLimits(activeOn: device, fps: session.lockedFps).check(resolved)
 
         // 4. Commit through session (ADR-07).
         try await session.applySettings(resolved, on: device)
@@ -1201,30 +1191,36 @@ public actor CameraEngine {
         Task.detached { SettingsPersistence.save(toSave) }
     }
 
-    /// `settings` with the ISO moved into the range that the current format supports.
-    ///
-    /// One value out of range would make `updateSettings` reject all of them.
-    private static func clampingISO(of settings: CameraSettings, to range: ClosedRange<Float>) -> CameraSettings {
-        var clamped = settings
-        if let iso = settings.iso {
-            clamped.iso = max(Int(range.lowerBound.rounded(.up)), min(Int(range.upperBound), iso))
-        }
-        return clamped
+    /// What `request` makes of the settings in force, before the ISO-exposure coupling.
+    private func mergedOntoCurrentSettings(_ request: CameraSettings) -> CameraSettings {
+        SettingsCoupling.promoteSingleFieldManual(
+            request: request, merged: request.merging(onto: currentSettings ?? CameraSettings()))
     }
 
     /// Applies the settings in force before a fault to the session that replaces it.
     ///
-    /// The reopen goes ahead without them if the camera refuses them. The engine then no
-    /// longer claims them, and a non-fatal `.settingsConflict` tells the host.
+    /// Values that the camera does not take are moved to its nearest limit. The reopen goes
+    /// ahead without the settings if the camera refuses them all the same; the engine then no
+    /// longer claims them. In both cases a non-fatal `.settingsConflict` tells the host.
     ///
     /// Internal (not private) so tests can run it on a stand-in camera.
     func restoreSettingsAfterRecovery(on session: CameraSession) async {
         guard let device = session.device else { return }
-        let isoRange = await device.isoRange
+        let limits = await SettingsLimits(activeOn: device, fps: session.lockedFps)
         // Read after the wait, during which the host may have changed the settings.
         guard let settings = currentSettings else { return }
         do {
-            try await _updateSettingsBypassingCalibrationGuard(Self.clampingISO(of: settings, to: isoRange))
+            try await _updateSettingsBypassingCalibrationGuard(limits.clamping(settings))
+            guard cameraSession === session else { return }
+            do { try limits.check(settings) } catch {
+                CameraKitLog.notice(.engine, "[recovery] settings moved into range: \(error)")
+                publishError(
+                    CameraError(
+                        code: .settingsConflict,
+                        message: "Camera settings changed to the nearest limit after recovery. "
+                            + error.localizedDescription,
+                        isFatal: false))
+            }
         } catch {
             // A session that is already gone did not refuse them; its successor gets them.
             guard cameraSession === session else { return }
@@ -1299,13 +1295,15 @@ public actor CameraEngine {
     ///
     /// An active recording is finalized first and reported on
     /// `recordingStateStream()`, as `setCropRegion(_:)` describes. A `size` the device
-    /// does not offer, or cannot run at the locked frame rate, throws and changes
-    /// nothing. If the device then refuses the change itself, the engine goes back to
-    /// the previous resolution and crop and throws, but the recording has ended.
+    /// does not offer, cannot run at the locked frame rate, or cannot run with the
+    /// settings in force (see `updateSettings(_:)`) throws and changes nothing. A manual
+    /// exposure and the zoom stay in force across the change. If the device then refuses
+    /// the change itself, the engine goes back to the previous resolution and crop and
+    /// throws, but the recording has ended.
     ///
     /// - Throws: `EngineError.notOpen` if not yet open;
-    ///   `EngineError.settingsConflict` if `size` is not a supported format or cannot
-    ///   run at the locked frame rate;
+    ///   `EngineError.settingsConflict` if `size` is not a supported format, or cannot
+    ///   run at the locked frame rate or with the settings in force;
     ///   `EngineError.calibrationInProgress` during calibration.
     public func setResolution(size: Size) async throws {
         guard let session = cameraSession else { throw EngineError.notOpen }
@@ -1318,12 +1316,15 @@ public actor CameraEngine {
         // throw a thinner `noSupportedFormat`; this richer check wins first.
         if let device = session.device {
             try Self.validateRequestedResolution(size, supportedSizes: await device.supportedSizes)
-            try await session.validateReconfigure(to: size)
+            try await session.validateReconfigure(to: size, keeping: currentSettings ?? CameraSettings())
         }
 
         await endRecording(before: "resolution change")
-        // Finalizing can suspend for seconds and the actor is reentrant, so a close or
-        // a calibration may have run meanwhile.
+        // Finalizing can suspend for seconds and the actor is reentrant, so a close, a
+        // calibration or a settings change may have run meanwhile.
+        if cameraSession === session, session.device != nil {
+            try await session.validateReconfigure(to: size, keeping: currentSettings ?? CameraSettings())
+        }
         guard cameraSession === session else { throw EngineError.notOpen }
         if calibrationTask != nil { throw EngineError.calibrationInProgress }
 
@@ -1336,7 +1337,7 @@ public actor CameraEngine {
         metalPipeline = nil
         await session.stopRunningAsync()
         do {
-            try await session.reconfigureSize(size)
+            try await session.reconfigureSize(size, keeping: currentSettings ?? CameraSettings())
             guard cameraSession === session else { throw EngineError.notOpen }
             saveNextFrameNumber()
             let pipeline = try makePipeline(captureSize: size)
@@ -1371,7 +1372,8 @@ public actor CameraEngine {
         guard cameraSession === session, let previous = _metalPipeline.latest else { return }
         // Undoes the device change when it was the new pipeline that failed. If the
         // device refused the change, it is still at this size.
-        try? await session.reconfigureSize(previous.captureSize)
+        try? await session.reconfigureSize(
+            previous.captureSize, keeping: currentSettings ?? CameraSettings())
         guard cameraSession === session else { return }
         metalPipeline = previous
         await resumeDelivery(on: session)

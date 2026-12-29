@@ -317,3 +317,33 @@ These land in `v2.3.0`.
   has finished. Previously the engine never heard of it.
 - **Dart: the message of a `CameraErrorCode.unknownError` that the plugin itself sends**
   no longer starts with `unknown adapter code "unknownError":`.
+
+## 7. Changes in v2.3.2
+
+- **`open()` no longer ends the app after a manual exposure that the new format does not
+  take.** The camera keeps a manual exposure after `close()`. Opening a format with a lower
+  highest ISO, such as 120 fps at 1080p, applied that ISO again and raised an Objective-C
+  exception, even when `initialSettings` held an ISO that fits. You do not need to lower the
+  ISO before `close()` any more.
+- **`open()` refuses settings that the requested format does not take.** It checks
+  `initialSettings`, merged onto the settings in force before the last `close()`, and throws
+  `EngineError.settingsConflict(reason:)`. The engine stays closed, and its settings and the
+  camera are unchanged: open again with the earlier configuration to go back. The reason can
+  be shown as it is: "At 1920x1080 and 120 fps the camera does not take ISO 1000 (allowed: 18
+  to 720)." It names every value that does not fit.
+  - This includes an `open()` without `initialSettings`. Pass values that fit, or automatic
+    exposure, if you do not want the earlier ones.
+  - Only the first `open()` after the app starts, which brings back the stored settings,
+    moves them into range instead.
+- **`updateSettings` also checks zoom and exposure compensation**, and throws
+  `settingsConflict`. Values out of range ended the app. ISO and exposure time are checked
+  only in manual exposure, the only mode that uses them.
+- **`setResolution` refuses a size that cannot take the settings in force**, before it ends
+  a recording or stops the camera. A manual exposure and the zoom now stay in force across
+  the change.
+- **After a fault, exposure time, zoom and exposure compensation are moved to the nearest
+  limit too**, as ISO already was. `errorStream()` now carries a non-fatal
+  `.settingsConflict` when a value was moved; `currentSettingsSnapshot()` has the new value.
+- **White-balance gains outside the camera's range are moved to the nearest limit** in every
+  call that sets them, `restoreWhiteBalance` included.
+- **Dart** receives the same refusals as `CameraErrorCode.settingsConflict`.
