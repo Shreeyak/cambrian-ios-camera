@@ -266,6 +266,8 @@ func _triggerRecoveryReopenForTest() async throws {
 ⋮----
 func _failRecoveryReopensForTest(_ count: Int) {
 ⋮----
+func _setCurrentSettingsForTest(_ settings: CameraSettings) {
+⋮----
 func _setRecoveryBudgetsForTest(maxQuick: Int, maxFullRestarts: Int) {
 ⋮----
 func _markOpenForTest() {
@@ -348,7 +350,8 @@ private let cachedErrorStream = Mailbox<AsyncStream<CameraError>>()
 var stateMachine = SessionStateMachine()
 ⋮----
 var isOpen: Bool { stateMachine.current != .closed }
-private var currentSettings: CameraSettings?
+⋮----
+var currentSettings: CameraSettings?
 ⋮----
 private var currentProcessing: ProcessingParameters?
 ⋮----
@@ -373,6 +376,8 @@ private var pendingRecoveryReopen = false
 ⋮----
 private var reopeningRecovery: RecoveryCoordinator?
 ⋮----
+var recoveryID: UInt64 = 0
+⋮----
 var recoveryReopenFailuresForTest = 0
 ⋮----
 var firstFrameTimeoutOverride: Double?
@@ -380,7 +385,7 @@ var firstFrameTimeoutOverride: Double?
 private var recoveryReopensWithoutFrame = 0
 private var fullRestartCount = 0
 ⋮----
-var lastOpenConfiguration: OpenConfiguration?
+var activeConfiguration: OpenConfiguration?
 ⋮----
 var suppressFrameDeliveryForTest = false
 ⋮----
@@ -458,13 +463,6 @@ let cap = Watchdog(kind: .capture, clock: clock) { [weak self] fire in
 ⋮----
 let pair = WatchdogPair(gpu: gpu, capture: cap)
 ⋮----
-let hooks = RecoveryCoordinator.Hooks(
-⋮----
-let initialSettings =
-⋮----
-let deviceIsoRange = await device.isoRange
-var clamped = persisted
-⋮----
 let newFaults = await recovery?.attempt ?? 0
 ⋮----
 let effectiveWB = currentSettings?.wbMode ?? .auto
@@ -489,6 +487,8 @@ public func close() async {
 ⋮----
 func teardown(preserveConsumers: Bool) async {
 ⋮----
+let endedRecoveries = preserveConsumers ? [] : [recovery, reopeningRecovery].compactMap(\.self)
+⋮----
 let session = cameraSession
 ⋮----
 public func stateStream() -> AsyncStream<SessionState> {
@@ -509,6 +509,10 @@ private func publishStreamConfiguration() {
 ⋮----
 let cfg = StreamConfiguration(
 ⋮----
+private func updateActiveConfiguration(from pipeline: MetalPipeline) {
+let crop = Self.activeCropRect(for: pipeline)
+let isFullFrame = Size(width: crop.width, height: crop.height) == pipeline.captureSize
+⋮----
 public func errorStream() -> AsyncStream<CameraError> {
 ⋮----
 let stream = AsyncStream<CameraError>(
@@ -527,11 +531,20 @@ private func awaitFirstFrame(timeout: Duration) async -> Bool {
 ⋮----
 private func firstFrameTimedOut() {
 ⋮----
-func performRecoveryReopen(configuration: OpenConfiguration) async throws {
+func performRecoveryReopen(for id: UInt64) async throws {
+⋮----
 let maxQuick = recoveryMaxRetriesOverride ?? Constants.recoveryQuickReopens
 let maxRestarts = maxFullRestartsOverride ?? Constants.maxFullRestarts
 ⋮----
-private func reopenForRecovery(configuration: OpenConfiguration) async throws {
+private func reopenForRecovery(for id: UInt64) async throws {
+⋮----
+func installRecoveryCoordinator(reopen: @escaping @Sendable (UInt64) async throws -> Void) {
+⋮----
+let id = recoveryID
+⋮----
+private func ifInCharge(_ id: UInt64, _ step: @Sendable (isolated CameraEngine) -> Void) {
+⋮----
+private func publishRecoveryError(_ error: CameraError, for id: UInt64) async {
 ⋮----
 private var isAwaitingRecoveryReopen: Bool { isOpen && cameraSession == nil }
 ⋮----
@@ -559,6 +572,13 @@ let effectiveWB = resolved.wbMode ?? .auto
 let gated = Self.gateWBNormalization(cur, wbMode: effectiveWB)
 ⋮----
 let toSave = resolved
+⋮----
+private static func clampingISO(of settings: CameraSettings, to range: ClosedRange<Float>) -> CameraSettings {
+var clamped = settings
+⋮----
+private func restoreSettingsAfterRecovery(_ settings: CameraSettings, on session: CameraSession) async {
+⋮----
+private func keepLockedWhiteBalanceGains() {
 ⋮----
 private func settingsTouchesWhiteBalance(_ settings: CameraSettings) -> Bool {
 ⋮----
@@ -705,6 +725,8 @@ let after = try await pipeline.samplePatch(region, of: afterTap)
 let residual = CalibrationCompute.whiteBalanceResidual(whiteSample: after)
 var proc = currentProcessing ?? .identity
 ⋮----
+var settings = currentSettings ?? CameraSettings()
+⋮----
 public func whiteBalanceSnapshot() async throws -> WhiteBalanceSnapshot {
 ⋮----
 private func currentWhiteBalance() async throws -> WhiteBalanceSnapshot {
@@ -720,6 +742,8 @@ public func restoreWhiteBalance(_ state: WhiteBalanceSnapshot) async throws {
 private func applyWhiteBalance(_ state: WhiteBalanceSnapshot) async throws {
 ⋮----
 var settings = CameraSettings()
+⋮----
+private func applyWhiteBalanceProcessing(_ state: WhiteBalanceSnapshot) async {
 ⋮----
 public func calibrateBlack() async throws -> BlackPointDebug {
 ⋮----
@@ -876,10 +900,6 @@ let classification = stateMachine.transition(to: state, kind: kind)
 ⋮----
 // MARK: - Stage 09 internal hooks
 ⋮----
-/// Used by `RecoveryCoordinator.emitStateRecovering` — that hook always
-/// fires in response to an OS-driven recovery trigger, hence `.event`.
-func publishStateAsync(_ s: SessionState) {
-⋮----
 func publishErrorAsync(_ e: CameraError) { publishError(e) }
 func disarmWatchdogsAsync() { watchdogs?.disarmAll() }
 ⋮----
@@ -942,6 +962,8 @@ let expectedFps: Double
 let degradedThreshold = expectedFps * Constants.fpsDegradedFraction
 ⋮----
 func resetFromTerminal() async {
+⋮----
+private func onSessionEvent(_ event: CameraSession.SessionEvent, from session: CameraSession) async {
 ⋮----
 func onSessionEvent(_ event: CameraSession.SessionEvent) async {
 ⋮----
@@ -2554,6 +2576,8 @@ mutating func _setCurrentForTest(_ state: SessionState) {
 ```swift
 public func merging(onto prior: CameraSettings) -> CameraSettings {
 var out = prior
+⋮----
+mutating func setWhiteBalance(_ gains: WhiteBalanceGains?) {
 ⋮----
 enum SettingsCoupling {
 ⋮----

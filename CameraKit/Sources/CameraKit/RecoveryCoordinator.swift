@@ -78,7 +78,7 @@ public actor RecoveryCoordinator {
         }
     }
 
-    /// Cancel any pending retry — called from close() and reconcile()'s .background path (Inv 9).
+    /// Cancel any pending retry — called from close() and on an interruption (Inv 9).
     public func cancelPendingRetry() {
         retryTask?.cancel()
         retryTask = nil

@@ -419,7 +419,7 @@ struct RecordingReconfigureStopTests {
         try await recovering.value
 
         #expect(await engine._currentStateForTest == .closed)
-        #expect(await engine.lastOpenConfiguration == nil, "open() must not have been called")
+        #expect(await engine.activeConfiguration == nil, "open() must not have been called")
         await engine.close()
     }
 

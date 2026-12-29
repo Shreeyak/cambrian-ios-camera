@@ -26,15 +26,21 @@ extension CameraEngine {
 
     // Test-only: drive one recovery reopen (the same path the RecoveryCoordinator
     // uses), so a test can step the quick → full-restart → terminal-fatal escalation
-    // without waiting on the watchdog. Uses the last open configuration.
+    // without waiting on the watchdog.
     func _triggerRecoveryReopenForTest() async throws {
-        try await performRecoveryReopen(configuration: lastOpenConfiguration ?? OpenConfiguration())
+        try await performRecoveryReopen(for: recoveryID)
     }
 
     // Test-only: make the next `count` recovery reopens throw, as a camera that is not
     // yet available would.
     func _failRecoveryReopensForTest(_ count: Int) {
         recoveryReopenFailuresForTest = count
+    }
+
+    // Test-only: replace the remembered settings without applying them, so that a recovery
+    // reopen meets values the camera refuses.
+    func _setCurrentSettingsForTest(_ settings: CameraSettings) {
+        currentSettings = settings
     }
 
     // Test-only: shrink the escalation budgets so a test reaches the terminal fatal
@@ -210,18 +216,7 @@ extension CameraEngine {
         }
         let pair = WatchdogPair(gpu: gpu, capture: cap)
         self.watchdogs = pair
-        self.recovery = RecoveryCoordinator(
-            clock: clock,
-            hooks: RecoveryCoordinator.Hooks(
-                performTeardownAndReopen: {},
-                emitStateRecovering: { [weak self] in await self?.publishStateAsync(.recovering) },
-                emitError: { [weak self] err in await self?.publishErrorAsync(err) },
-                disarmWatchdogs: { [weak self] in await self?.disarmWatchdogsAsync() },
-                incrementSessionToken: { [weak self] in
-                    self?.sessionToken.wrappingIncrement(ordering: .sequentiallyConsistent)
-                }
-            )
-        )
+        installRecoveryCoordinator { _ in }
         armWatchdogs()
     }
 }

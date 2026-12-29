@@ -447,6 +447,36 @@ struct CalibrationSamplePointTests {
         }
     }
 
+    /// The reopen restores the remembered settings, so they must not be the calibration's.
+    @Test("a recovery during a calibration leaves the previous white balance to restore", .timeLimit(.minutes(1)))
+    func recoveryDuringACalibration() async throws {
+        let scene = OSAllocatedUnfairLock(initialState: Scene())
+        try await withSimulatedCamera(scene) { engine, camera in
+            _ = try await engine.calibrateWhite(at: CGPoint(x: 0.2, y: 0.5))
+            let settings = await engine.currentSettingsSnapshot()
+            let processing = await engine.currentProcessingParametersSnapshot()
+
+            // The second calibration locks its gains and then waits for a frame in vain.
+            let hasLocked = OSAllocatedUnfairLock(initialState: false)
+            camera.didLockGains = {
+                scene.withLock { $0.onlyWithGains = WhiteBalanceGains(red: 0, green: 0, blue: 0) }
+                // Lets a frame that is already being rendered finish.
+                try? await Task.sleep(for: .milliseconds(50))
+                hasLocked.withLock { $0 = true }
+            }
+            let calibrating = Task { try await engine.calibrateWhite(at: CGPoint(x: 0.8, y: 0.5)) }
+            while !hasLocked.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(1)) }
+            while await engine.currentSettingsSnapshot() == settings {
+                try await Task.sleep(for: .milliseconds(1))
+            }
+            await engine._teardownForRecoveryForTest()
+            await #expect(throws: (any Error).self) { _ = try await calibrating.value }
+
+            #expect(await engine.currentSettingsSnapshot() == settings)
+            #expect(await engine.currentProcessingParametersSnapshot() == processing)
+        }
+    }
+
     /// The cause of a calibration that is expected to fail.
     private func failure(of engine: CameraEngine, at point: CGPoint) async -> WhiteBalanceCalibrationFailure? {
         do {

@@ -27,7 +27,7 @@ import Testing
         .streaming: [.recovering, .error, .paused, .interrupted],
         .paused: [.streaming, .recovering, .error, .interrupted],
         .recovering: [.streaming, .error],
-        .interrupted: [.streaming, .error],
+        .interrupted: [.streaming, .recovering, .error],
         .closed: [.error],
         .error: [],
     ]
