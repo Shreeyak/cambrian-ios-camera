@@ -213,6 +213,61 @@ struct Stage09CameraInUseTests {
         let afterEnded = await iterator.next()
         #expect(afterEnded == .closed, "expected .closed after cameraInUseEnded")
     }
+
+    /// iOS gives a reason when an interruption begins and none when it ends, so the end of
+    /// another app's use looks like the end of any other interruption.
+    @Test("the notifications iOS sends when another app takes and releases the camera close the engine")
+    func notificationsOfAnotherAppsUseCloseTheEngine() async throws {
+        let posted = SessionEventLog()
+        let session = CameraSession()
+        session.onSessionEvent = { posted.append($0) }
+        session.handleInterruption(
+            note: Notification(
+                name: AVCaptureSession.wasInterruptedNotification,
+                userInfo: [
+                    AVCaptureSessionInterruptionReasonKey:
+                        AVCaptureSession.InterruptionReason.videoDeviceInUseByAnotherClient.rawValue
+                ]),
+            ended: false)
+        session.handleInterruption(
+            note: Notification(name: AVCaptureSession.interruptionEndedNotification), ended: true)
+        let events = posted.snapshot
+        try #require(events.count == 2)
+        guard case .cameraInUseBegan = events[0], case .otherInterruptionEnded = events[1] else {
+            Issue.record("unexpected events: \(events)")
+            return
+        }
+
+        let engine = CameraEngine(initialPhase: .active)
+        await engine._markOpenForTest()
+        await engine._armWatchdogsForTest()
+        await engine._postSessionEventForTest(events[0])
+        #expect(await engine._currentStateForTest == .error)
+        await engine._postSessionEventForTest(events[1])
+        #expect(await engine._currentStateForTest == .closed)
+        await engine.close()
+    }
+
+    @Test("a further interruption while another app has the camera leaves the error in force")
+    func furtherInterruptionKeepsTheError() async {
+        let engine = CameraEngine(initialPhase: .active)
+        await engine._markOpenForTest()
+        await engine._postSessionEventForTest(.cameraInUseBegan)
+
+        await engine._postSessionEventForTest(.otherInterruption(reasonRawValue: 1))
+        #expect(await engine._currentStateForTest == .error)
+        await engine._postSessionEventForTest(.otherInterruptionEnded)
+        #expect(await engine._currentStateForTest == .closed)
+        await engine.close()
+    }
+}
+
+/// Thread-safe recorder of the events a session posts.
+private final class SessionEventLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [CameraSession.SessionEvent] = []
+    func append(_ event: CameraSession.SessionEvent) { lock.withLock { items.append(event) } }
+    var snapshot: [CameraSession.SessionEvent] { lock.withLock { items } }
 }
 
 // MARK: - Stage09ErrorStreamTests

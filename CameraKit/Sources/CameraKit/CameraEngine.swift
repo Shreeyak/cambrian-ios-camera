@@ -366,14 +366,15 @@ public actor CameraEngine {
         // skipped — the watchdog + recovery budget own stall detection there.
         let fromRecovery = pendingRecoveryReopen
         pendingRecoveryReopen = false
+        let recoveryAtEntry = recoveryID
+        // Recovery reopens an engine that is still open (`.recovering`) but has no session.
+        guard !isOpen || (fromRecovery && isAwaitingRecoveryReopen) else {
+            throw EngineError.alreadyOpen
+        }
         if !fromRecovery {
             // User-driven open starts with a fresh recovery escalation budget.
             recoveryReopensWithoutFrame = 0
             fullRestartCount = 0
-        }
-        // Recovery reopens an engine that is still open (`.recovering`) but has no session.
-        guard !isOpen || (fromRecovery && isAwaitingRecoveryReopen) else {
-            throw EngineError.alreadyOpen
         }
         #if DEBUG
         if fromRecovery, recoveryReopenFailuresForTest > 0 {
@@ -394,8 +395,11 @@ public actor CameraEngine {
         //     default is .none).
         let photosStatus = await PhotosLibraryClient.authorizationProvider()
         CameraKitLog.notice(.engine, "open: photos auth status=\(photosStatus.rawValue)")
-        // The host may have closed the engine during the two requests above.
-        if fromRecovery, !isAwaitingRecoveryReopen { throw EngineError.notOpen }
+        // The host may have closed the engine during the two requests above. A close that is
+        // still under way has changed `recoveryID` but not yet published `.closed`.
+        if fromRecovery, recoveryID != recoveryAtEntry || !isAwaitingRecoveryReopen {
+            throw EngineError.notOpen
+        }
 
         // 2. Set up queues and delegates.
         let session = CameraSession()
@@ -530,9 +534,7 @@ public actor CameraEngine {
         // A recovery reopen restores the latest settings, a white-balance lock included,
         // not the ones the host opened with.
         if fromRecovery {
-            if let latest = currentSettings ?? configuration.initialSettings {
-                await restoreSettingsAfterRecovery(latest, on: session)
-            }
+            await restoreSettingsAfterRecovery(on: session)
         } else if let initial = configuration.initialSettings {
             try await self.updateSettings(initial)
         } else if let persisted = SettingsPersistence.load() {
@@ -1214,11 +1216,15 @@ public actor CameraEngine {
     ///
     /// The reopen goes ahead without them if the camera refuses them. The engine then no
     /// longer claims them, and a non-fatal `.settingsConflict` tells the host.
-    private func restoreSettingsAfterRecovery(_ settings: CameraSettings, on session: CameraSession) async {
+    ///
+    /// Internal (not private) so tests can run it on a stand-in camera.
+    func restoreSettingsAfterRecovery(on session: CameraSession) async {
         guard let device = session.device else { return }
+        let isoRange = await device.isoRange
+        // Read after the wait, during which the host may have changed the settings.
+        guard let settings = currentSettings else { return }
         do {
-            try await _updateSettingsBypassingCalibrationGuard(
-                Self.clampingISO(of: settings, to: await device.isoRange))
+            try await _updateSettingsBypassingCalibrationGuard(Self.clampingISO(of: settings, to: isoRange))
         } catch {
             // A session that is already gone did not refuse them; its successor gets them.
             guard cameraSession === session else { return }
@@ -3147,6 +3153,9 @@ public actor CameraEngine {
             publishError(err)
             await recovery?.enterRecovery(error: err)
         case .otherInterruption(let raw):
+            // Another app has the camera. `.interrupted` would hide that from the end of the
+            // interruption, which then has to close the engine.
+            guard stateMachine.current != .error else { return }
             CameraKitLog.notice(
                 .engine, "[interruption] entering .interrupted (raw=\(raw))")
             // Phase-2 §2b — abort any in-flight calibration on .interrupted.
@@ -3160,11 +3169,17 @@ public actor CameraEngine {
             // The cancelled recovery needs no resuming: the watchdogs armed at the end of
             // the interruption start a new one if the camera still delivers nothing.
             watchdogs?.disarmAll()
-            let session = cameraSession
-            await recovery?.cancelPendingRetry()
-            guard cameraSession === session else { return }
+            // Published before the cancel suspends: the interruption can end meanwhile, and
+            // its `.streaming` must be the later of the two.
             publishState(.interrupted, kind: .event)
+            await recovery?.cancelPendingRetry()
         case .otherInterruptionEnded:
+            // iOS gives no reason when an interruption ends, so this is also how another
+            // app's use of the camera ends (D-14, as `.cameraInUseEnded`).
+            if stateMachine.current == .error {
+                await resetFromTerminal()
+                return
+            }
             // Resume-latency instrumentation (t0): arm the one-shot first-frame
             // log so the capture delegate's `[resume] first frame (t1)` measures
             // AVF's re-delivery latency after the OS ends the interruption (t1−t0).

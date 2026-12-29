@@ -40,10 +40,11 @@ final class CameraSession: @unchecked Sendable {
         case cameraInUseEnded
         case runtimeError(String)
         case otherInterruption(reasonRawValue: Int)
-        /// Counterpart to `.otherInterruption` — fired by AVF's
-        /// `interruptionEndedNotification` for any non-cameraInUse reason.
-        /// Phase-2 §2d.5: lets the engine revert from `.interrupted` to
-        /// `.streaming` without conflating with the cameraInUse self-heal path.
+        /// The end of an interruption, fired by AVF's `interruptionEndedNotification`.
+        ///
+        /// iOS sends that notification without a reason, so this is also how another app's
+        /// use of the camera ends; the engine tells the two apart by its own state.
+        /// `.cameraInUseEnded` is posted only when iOS does name the reason.
         case otherInterruptionEnded
     }
 
@@ -602,7 +603,8 @@ final class CameraSession: @unchecked Sendable {
         }
     }
 
-    private func handleInterruption(note: Notification, ended: Bool) {
+    // Internal (not private) so tests can pass it the notifications that iOS sends.
+    func handleInterruption(note: Notification, ended: Bool) {
         let rawReason = note.userInfo?[AVCaptureSessionInterruptionReasonKey] as? Int ?? -1
         let keys = note.userInfo?.keys.map { "\($0)" } ?? []
         CameraKitLog.notice(

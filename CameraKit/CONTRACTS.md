@@ -443,6 +443,8 @@ public func open(configuration: OpenConfiguration = OpenConfiguration()) async t
 ⋮----
 let fromRecovery = pendingRecoveryReopen
 ⋮----
+let recoveryAtEntry = recoveryID
+⋮----
 let granted = await AVCaptureDevice.requestAccess(for: .video)
 ⋮----
 let photosStatus = await PhotosLibraryClient.authorizationProvider()
@@ -576,7 +578,7 @@ let toSave = resolved
 private static func clampingISO(of settings: CameraSettings, to range: ClosedRange<Float>) -> CameraSettings {
 var clamped = settings
 ⋮----
-private func restoreSettingsAfterRecovery(_ settings: CameraSettings, on session: CameraSession) async {
+func restoreSettingsAfterRecovery(on session: CameraSession) async {
 ⋮----
 private func keepLockedWhiteBalanceGains() {
 ⋮----
@@ -1242,7 +1244,7 @@ let match: AVCaptureDevice.Format
 ⋮----
 private static func interruptionReasonName(_ raw: Int) -> String {
 ⋮----
-private func handleInterruption(note: Notification, ended: Bool) {
+func handleInterruption(note: Notification, ended: Bool) {
 let rawReason = note.userInfo?[AVCaptureSessionInterruptionReasonKey] as? Int ?? -1
 let keys = note.userInfo?.keys.map { "\($0)" } ?? []
 ⋮----

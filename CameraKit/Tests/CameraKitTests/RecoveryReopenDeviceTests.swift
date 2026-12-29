@@ -175,6 +175,37 @@ struct RecoveryReopenDeviceTests {
         #expect(await engine.cameraSession == nil)
     }
 
+    @Test("a reopen that goes on while a close is still under way stops")
+    func reopenResumingDuringACloseStops() async throws {
+        let engine = CameraEngine(initialPhase: .active)
+        _ = try await engine.open()
+        let request = HeldRequest()
+        let original = PhotosLibraryClient.authorizationProvider
+        defer { PhotosLibraryClient.authorizationProvider = original }
+        PhotosLibraryClient.authorizationProvider = {
+            await request.hold()
+            return await original()
+        }
+        await engine._postSessionEventForTest(.runtimeError("forced by test"))
+        try #require(await Self.within(seconds: 10) { await request.isHeld })
+        let endedRecovery = await engine.recoveryID
+
+        // The close releases the consumers, so it waits for them after it has begun.
+        let hold = ActorHold()
+        try await hold.begin(on: engine.consumers)
+        let closing = Task { await engine.close() }
+        try #require(await Self.within(seconds: 5) { await engine.recoveryID != endedRecovery })
+        await request.release()
+        // Enough for the reopen to configure a session, if it goes on.
+        try await Task.sleep(for: .seconds(1))
+        hold.end()
+        await closing.value
+
+        #expect(await engine._currentStateForTest == .closed)
+        #expect(await engine.cameraSession == nil)
+        await engine.close()
+    }
+
     @Test("a close during the retry delay leaves the engine closed")
     func closeDuringRetryDelayStaysClosed() async throws {
         let engine = CameraEngine(initialPhase: .active)
@@ -335,6 +366,26 @@ struct RecoveryReopenDeviceTests {
         await engine.close()
     }
 
+    /// Posts through the sessions' own callbacks, which `open()` installs.
+    @Test("events of a session that recovery removed are ignored")
+    func eventsOfARemovedSessionAreIgnored() async throws {
+        let engine = CameraEngine(initialPhase: .active)
+        _ = try await engine.open()
+        let removed = try #require(await engine.cameraSession)
+        try await engine._triggerRecoveryReopenForTest()
+        let current = try #require(await engine.cameraSession)
+        try #require(current !== removed)
+
+        removed.onSessionEvent?(.otherInterruption(reasonRawValue: 4))
+        removed.onSessionEvent?(.cameraInUseBegan)
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(await engine._currentStateForTest == .streaming)
+
+        current.onSessionEvent?(.otherInterruption(reasonRawValue: 4))
+        #expect(await Self.within(seconds: 2) { await engine._currentStateForTest == .interrupted })
+        await engine.close()
+    }
+
     // MARK: - What the reopen restores
 
     @Test("a resolution and a crop set while streaming survive recovery")
@@ -451,6 +502,10 @@ struct RecoveryReopenDeviceTests {
             await Self.within(seconds: 2) {
                 await errors.log.errors.contains { $0.code == .settingsConflict && !$0.isFatal }
             })
+
+        // Nor does the next recovery bring back the settings that `open()` was given.
+        try await engine._triggerRecoveryReopenForTest()
+        #expect(await engine.currentSettingsSnapshot() == nil)
         await engine.close()
     }
 

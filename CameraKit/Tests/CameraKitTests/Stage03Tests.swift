@@ -300,6 +300,8 @@ final class FakeCaptureDeviceProviding: CaptureDeviceProviding, @unchecked Senda
     var confirmGains: (@Sendable (WhiteBalanceGains) async -> CMTime)?
     /// Called when settings lock gains, which a calibration does once it has found them.
     var didLockGains: (@Sendable () async -> Void)?
+    /// Called before each answer to `isoRange`.
+    var willReportISORange: (@Sendable () async -> Void)?
 
     init(grayWorld: WhiteBalanceGains = WhiteBalanceGains(red: 1, green: 1, blue: 1)) {
         self.grayWorld = grayWorld
@@ -309,7 +311,12 @@ final class FakeCaptureDeviceProviding: CaptureDeviceProviding, @unchecked Senda
     var uniqueID: String { "fake.device" }
     var activeFormatSize: Size { Size(width: 1280, height: 960) }
     var supportedSizes: [Size] { [Size(width: 1280, height: 960)] }
-    var isoRange: ClosedRange<Float> { 30...3200 }
+    var isoRange: ClosedRange<Float> {
+        get async {
+            await willReportISORange?()
+            return 30...3200
+        }
+    }
     var exposureDurationRangeNs: ClosedRange<Int64> { 1_000_000...33_333_333 }
     var maxWhiteBalanceGain: Float { 4.0 }
     var minAvailableVideoZoomFactor: Double { 1.0 }
