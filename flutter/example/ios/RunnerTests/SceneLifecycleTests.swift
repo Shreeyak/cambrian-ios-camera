@@ -46,6 +46,30 @@ final class SceneLifecycleTests: XCTestCase {
         XCTAssertEqual(history, [.background])
     }
 
+    /// The scene callbacks have no engine to tell while `open()` runs.
+    func test_phase_change_during_open_reaches_the_engine() async throws {
+        let mock = MockCameraEngine()
+        await mock.holdOpen()
+        let plugin = CambrianIosCameraPlugin(registrar: StubRegistrar())
+        var phase = AppLifecyclePhase.active
+        var initialPhase: AppLifecyclePhase?
+        plugin.scenePhase = { phase }
+        plugin.makeEngine = {
+            initialPhase = $0
+            return mock
+        }
+        let opened = expectation(description: "open")
+        plugin.open(configuration: nil) { _ in opened.fulfill() }
+        while await mock.openCalls == 0 { try await Task.sleep(for: .milliseconds(5)) }
+        phase = .background
+        plugin.sceneDidEnterBackground(try anyScene())
+        await mock.releaseOpen()
+        await fulfillment(of: [opened], timeout: 2.0)
+        XCTAssertEqual(initialPhase, .active)
+        let history = await mock.phaseHistory
+        XCTAssertEqual(history, [.background])
+    }
+
     // currentState() reads the engine's ACTUAL current state (fresh, not a
     // replay) and maps it to the Pigeon enum. `.streaming` on the mock (CameraKit
     // type) must surface as Pigeon `.streaming` to the caller.

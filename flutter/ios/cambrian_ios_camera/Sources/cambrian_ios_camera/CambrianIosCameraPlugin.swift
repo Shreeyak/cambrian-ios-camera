@@ -44,6 +44,12 @@ public final class CambrianIosCameraPlugin: NSObject {
     var isClosing = false
     /// True from the start of `open()` until its engine is open or has failed.
     var isOpening = false
+    /// The `close()` calls that came while `isOpening`; `open()` answers them when it ends.
+    var closesDuringOpen: [() -> Void] = []
+    /// The phase of the app's scene; `RunnerTests/` replace it.
+    var scenePhase: @MainActor () -> AppLifecyclePhase = {
+        CambrianIosCameraPlugin.currentScenePhase()
+    }
     /// Builds the engine of each `open()`; `RunnerTests/` replace it.
     var makeEngine: (AppLifecyclePhase) -> any CameraEngineProtocol = {
         CameraKit.CameraEngine(initialPhase: $0)

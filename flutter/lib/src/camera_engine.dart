@@ -116,6 +116,10 @@ class CameraEngine {
   /// broadcast controllers stay open, so subscribers survive a later reopen).
   /// The instance may be reopened with [open], though a fresh instance per
   /// session is the recommended convention.
+  ///
+  /// During an [open] it takes effect when that has finished: the camera is
+  /// closed again and the [open] throws [CameraErrorCode.notOpen], or its own
+  /// error if it failed.
   Future<void> close() async {
     await _stateBridge?.cancel();
     await _errorBridge?.cancel();
