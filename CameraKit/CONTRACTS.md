@@ -453,6 +453,8 @@ let session = CameraSession()
 let delegate = CaptureDelegate()
 let delivery = DispatchQueue(label: "com.cambrian.camerakit.delivery", qos: .userInitiated)
 ⋮----
+let settingsToCome =
+⋮----
 let openOutputSize: Size?
 let openCropOrigin: (x: Int, y: Int)
 let openCrop: Rect?
@@ -464,6 +466,8 @@ let gpu = Watchdog(kind: .gpu, clock: clock) { [weak self] fire in
 let cap = Watchdog(kind: .capture, clock: clock) { [weak self] fire in
 ⋮----
 let pair = WatchdogPair(gpu: gpu, capture: cap)
+⋮----
+let limits = await SettingsLimits(activeOn: device, fps: session.lockedFps)
 ⋮----
 let newFaults = await recovery?.attempt ?? 0
 ⋮----
@@ -559,15 +563,10 @@ public func updateSettings(_ settings: CameraSettings) async throws {
 ⋮----
 private func _updateSettingsBypassingCalibrationGuard(_ settings: CameraSettings) async throws {
 ⋮----
-let prior = currentSettings ?? CameraSettings()
-let merged = SettingsCoupling.promoteSingleFieldManual(
+let merged = mergedOntoCurrentSettings(settings)
 ⋮----
 let latched = await device.lastSnapshot
 let resolved = try SettingsCoupling.apply(rules: merged, latched: latched)
-⋮----
-let sensorExpRange = await device.exposureDurationRangeNs
-⋮----
-let expRange = Self.fpsConstrainedExposureRange(
 ⋮----
 let effectiveWB = resolved.wbMode ?? .auto
 ⋮----
@@ -575,8 +574,7 @@ let gated = Self.gateWBNormalization(cur, wbMode: effectiveWB)
 ⋮----
 let toSave = resolved
 ⋮----
-private static func clampingISO(of settings: CameraSettings, to range: ClosedRange<Float>) -> CameraSettings {
-var clamped = settings
+private func mergedOntoCurrentSettings(_ request: CameraSettings) -> CameraSettings {
 ⋮----
 func restoreSettingsAfterRecovery(on session: CameraSession) async {
 ⋮----
@@ -1176,18 +1174,7 @@ private(set) var photoQualityPrioritization: PhotoQualityPrioritization = .speed
 ⋮----
 func configure(
 ⋮----
-let yuvFormats: [AVCaptureDevice.Format] = avDevice.formats.filter { format in
-⋮----
-let targetSize: Size = try {
-⋮----
-let exists = yuvFormats.contains { fmt in
-let d = CMVideoFormatDescriptionGetDimensions(fmt.formatDescription)
-⋮----
-let formatsAtSize = yuvFormats.filter { fmt in
-⋮----
-let fpsCapable = formatsAtSize.filter { Self.formatSupportsFps($0, targetFps) }
-⋮----
-let chosenSize = targetSize
+let avDevice = try Self.backCamera()
 ⋮----
 let deviceInput = try AVCaptureDeviceInput(device: avDevice)
 ⋮----
@@ -1206,6 +1193,24 @@ func startRunningAsync() async {
 func stopRunningAsync() async {
 ⋮----
 func capturePhoto() async throws -> CVPixelBuffer {
+⋮----
+private static func backCamera() throws -> AVCaptureDevice {
+⋮----
+static func _limitsForTest(requestedSize: Size?, targetFps: Int) throws -> SettingsLimits {
+let avDevice = try backCamera()
+⋮----
+private static func selectFormat(
+⋮----
+let yuvFormats: [AVCaptureDevice.Format] = avDevice.formats.filter { format in
+⋮----
+let targetSize: Size = try {
+⋮----
+let exists = yuvFormats.contains { fmt in
+let d = CMVideoFormatDescriptionGetDimensions(fmt.formatDescription)
+⋮----
+let formatsAtSize = yuvFormats.filter { fmt in
+⋮----
+let fpsCapable = formatsAtSize.filter { Self.formatSupportsFps($0, targetFps) }
 ⋮----
 private static func uniqueSupportedSizes(_ fullRangeFormats: [AVCaptureDevice.Format]) -> [Size] {
 var seen: Set<Size> = []
@@ -1235,12 +1240,13 @@ let subType = CMFormatDescriptionGetMediaSubType(fmt.formatDescription)
 ⋮----
 let fpsCapable = formatsAtSize.filter { Self.formatSupportsFps($0, lockedFps) }
 ⋮----
-func validateReconfigure(to size: Size) async throws {
+func validateReconfigure(to size: Size, keeping settings: CameraSettings) async throws {
 ⋮----
-func reconfigureSize(_ size: Size) async throws {
+private func checkedFormatForReconfigure(
 ⋮----
-let dev: AVCaptureDevice
-let match: AVCaptureDevice.Format
+func reconfigureSize(_ size: Size, keeping settings: CameraSettings) async throws {
+⋮----
+private func changeFormat(to size: Size, keeping settings: CameraSettings) throws {
 ⋮----
 private static func interruptionReasonName(_ raw: Int) -> String {
 ⋮----
@@ -1514,10 +1520,7 @@ let colorSpaces = format.supportedColorSpaces
 ⋮----
 var isoRange: ClosedRange<Float> {
 ⋮----
-var exposureDurationRangeNs: ClosedRange<Int64> {
-⋮----
-let minNs = avDevice.activeFormat.minExposureDuration.finiteNanoseconds ?? 0
-let maxNs = avDevice.activeFormat.maxExposureDuration.finiteNanoseconds ?? minNs
+var exposureDurationRangeNs: ClosedRange<Int64> { avDevice.activeFormat.exposureDurationRangeNs }
 ⋮----
 var maxWhiteBalanceGain: Float { avDevice.maxWhiteBalanceGain }
 ⋮----
@@ -1532,7 +1535,6 @@ func lockForConfiguration() throws { try avDevice.lockForConfiguration() }
 func unlockForConfiguration() { avDevice.unlockForConfiguration() }
 ⋮----
 func setIsoExposureManual(durationNs: Int64, iso: Float) throws {
-let duration = CMTimeMake(value: durationNs, timescale: 1_000_000_000)
 ⋮----
 func setContinuousAutoExposure() throws {
 ⋮----
@@ -1541,7 +1543,6 @@ func setFocusModeLocked(lensPosition: Float) async throws {
 func setContinuousAutoFocus() throws {
 ⋮----
 func setWhiteBalanceModeLocked(gains: WhiteBalanceGains) throws {
-let avGains = AVCaptureDevice.WhiteBalanceGains(
 ⋮----
 func setContinuousAutoWhiteBalance() throws {
 ⋮----
@@ -2583,10 +2584,67 @@ mutating func setWhiteBalance(_ gains: WhiteBalanceGains?) {
 ⋮----
 enum SettingsCoupling {
 ⋮----
-static func apply(rules merged: CameraSettings, latched: DeviceStateSnapshot?) throws -> CameraSettings {
+static func coupled(_ merged: CameraSettings) -> CameraSettings {
 var out = merged
 ⋮----
+static func apply(rules merged: CameraSettings, latched: DeviceStateSnapshot?) throws -> CameraSettings {
+var out = coupled(merged)
+⋮----
 static func promoteSingleFieldManual(
+```
+
+## File: CameraKit/Sources/CameraKit/SettingsLimits.swift
+```swift
+struct SettingsLimits: Sendable, Equatable {
+let size: Size
+let fps: Int
+let iso: ClosedRange<Float>
+⋮----
+let exposureNs: ClosedRange<Int64>
+let zoom: ClosedRange<Double>
+let evCompensation: ClosedRange<Float>
+⋮----
+func check(_ settings: CameraSettings) throws {
+var refused: [String] = []
+⋮----
+func clamping(_ settings: CameraSettings) -> CameraSettings {
+var out = settings
+⋮----
+private var isoSteps: ClosedRange<Int> { Self.steps(in: iso) }
+⋮----
+private static func steps(in range: ClosedRange<Float>) -> ClosedRange<Int> {
+let lower = Int(range.lowerBound.rounded(.up))
+⋮----
+private static func clamp<T: Comparable>(_ value: T, to range: ClosedRange<T>) -> T {
+⋮----
+private static func ms(_ ns: Int64) -> String { short(Double(ns) / 1_000_000) }
+private static func short(_ value: Double) -> String { String(format: "%.4g", value) }
+⋮----
+init(format: AVCaptureDevice.Format, of device: AVCaptureDevice, fps: Int) {
+let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+⋮----
+init(activeOn device: any CaptureDeviceProviding, fps: Int) async {
+⋮----
+var exposureDurationRangeNs: ClosedRange<Int64> {
+⋮----
+let minNs = minExposureDuration.finiteNanoseconds ?? 0
+let maxNs = maxExposureDuration.finiteNanoseconds ?? minNs
+⋮----
+func setCustomExposure(durationNs: Int64, iso: Float) throws {
+let format = activeFormat
+let times = format.exposureDurationRangeNs
+⋮----
+let duration = CMTimeMinimum(
+⋮----
+func releaseCustomExposure() throws {
+⋮----
+func setCheckedZoomFactor(_ factor: Double) throws {
+let range = Double(minAvailableVideoZoomFactor)...Double(activeFormat.videoMaxZoomFactor)
+⋮----
+func setCheckedExposureTargetBias(_ bias: Float) throws {
+⋮----
+func supportedGains(_ gains: CameraKit.WhiteBalanceGains) -> AVCaptureDevice.WhiteBalanceGains {
+func supported(_ gain: Float) -> Float { min(maxWhiteBalanceGain, max(1, gain)) }
 ```
 
 ## File: CameraKit/Sources/CameraKit/SettingsPersistence.swift

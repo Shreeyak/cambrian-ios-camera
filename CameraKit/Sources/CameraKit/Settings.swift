@@ -45,9 +45,9 @@ extension CameraSettings {
 ///         most recent DeviceStateSnapshot. Pre-first-readback throws settingsConflict.
 enum SettingsCoupling {
 
-    static func apply(rules merged: CameraSettings, latched: DeviceStateSnapshot?) throws -> CameraSettings {
+    /// Rules 1/2: gives ISO and exposure the same mode.
+    static func coupled(_ merged: CameraSettings) -> CameraSettings {
         var out = merged
-        // Rule 1/2 propagation.
         switch (out.isoMode, out.exposureMode) {
         case (.auto, _), (_, .auto):
             out.isoMode = .auto
@@ -58,7 +58,11 @@ enum SettingsCoupling {
         case (nil, nil):
             break
         }
+        return out
+    }
 
+    static func apply(rules merged: CameraSettings, latched: DeviceStateSnapshot?) throws -> CameraSettings {
+        var out = coupled(merged)
         // Rule 3 — latch the inactive side from last sensor readback.
         if out.isoMode == .manual && out.iso == nil {
             guard let snap = latched else {

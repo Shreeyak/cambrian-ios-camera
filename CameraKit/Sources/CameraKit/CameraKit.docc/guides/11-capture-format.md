@@ -81,6 +81,16 @@ Requesting a longer manual exposure via ``CameraEngine/updateSettings(_:)`` thro
 use a long exposure, open at a lower `targetFps` (the lower the rate, the longer
 the permitted exposure).
 
+## The ISO range depends on the format
+
+A faster format can take less ISO: on the iPad (A16), 1080p takes ISO 18 to 1728 at
+30 fps and 18 to 720 at 120 fps. The camera settings outlast `close()`, so
+``CameraEngine/open(configuration:)`` checks them, with
+``OpenConfiguration/initialSettings`` merged onto them, against the requested format.
+If they do not fit, it throws ``EngineError`` (`settingsConflict`) naming each value
+and its allowed range, and the engine stays closed. Open again with the earlier
+configuration, or with settings that fit.
+
 ## Fixed format invariants
 
 Two properties of the capture format are not configurable:

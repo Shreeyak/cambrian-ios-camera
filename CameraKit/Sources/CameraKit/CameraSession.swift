@@ -85,6 +85,8 @@ final class CameraSession: @unchecked Sendable {
     ///     `reconfigureSize(_:)` — so validation and selection draw from one list. An
     ///     unsupported size throws `EngineError.settingsConflict`. `nil` keeps the
     ///     default behavior (largest 4:3 format at 30 fps).
+    ///   - checkSettings: Called with the limits of the selected format before anything on
+    ///     the camera changes. If it throws, `configure` throws the same error.
     /// - Returns: The live device wrapper and the chosen capture size.
     /// - Throws: `EngineError.noBackCamera` if the device is absent;
     ///   `EngineError.settingsConflict` if `requestedSize` is not a supported format;
@@ -107,78 +109,18 @@ final class CameraSession: @unchecked Sendable {
         requestedSize: Size? = nil,
         targetFps: Int = Constants.frameRateTargetFPS,
         orientationAngleDeg: CGFloat = Constants.captureOrientationAngleDeg,
-        photoQualityPrioritization: PhotoQualityPrioritization = .speed
+        photoQualityPrioritization: PhotoQualityPrioritization = .speed,
+        checkSettings: (SettingsLimits) throws -> Void = { _ in }
     ) throws -> (device: any CaptureDeviceProviding, captureSize: Size) {
-        self.photoQualityPrioritization = photoQualityPrioritization
-
         // ── 1. Device discovery (D-08) ──────────────────────────────────────────────
-        // Use the default API per architecture/03-camera-session.md §Device selection.
-        guard
-            let avDevice = AVCaptureDevice.default(
-                .builtInWideAngleCamera, for: .video, position: .back
-            )
-        else {
-            throw EngineError.noBackCamera
-        }
+        let avDevice = try Self.backCamera()
 
-        // ── 2. Format selection — always full-range 420f; resolution and frame rate
-        //      resolved independently (configurable-frame-rate). 420f (FullRange) is a
-        //      hard invariant (state.md Decision §63) — no video-range fallback; HDR is
-        //      disabled below.
-        let yuvFormats: [AVCaptureDevice.Format] = avDevice.formats.filter { format in
-            CMFormatDescriptionGetMediaSubType(format.formatDescription)
-                == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
-        }
-        guard !yuvFormats.isEmpty else {
-            throw EngineError.noSupportedFormat(
-                reason: "device exposes no full-range 420f capture format")
-        }
-
-        // Resolve the resolution first, independent of frame rate: the requested size,
-        // or — when nil — the largest 4:3 supported size (computed live, not hardcoded).
-        // A requested size not offered as 420f is rejected naming the supported set.
-        let targetSize: Size = try {
-            guard let requested = requestedSize else {
-                return Self.largestFourThreeSize(yuvFormats)
-            }
-            let exists = yuvFormats.contains { fmt in
-                let d = CMVideoFormatDescriptionGetDimensions(fmt.formatDescription)
-                return Int(d.width) == requested.width && Int(d.height) == requested.height
-            }
-            guard exists else {
-                throw EngineError.settingsConflict(
-                    reason:
-                        "requested capture resolution \(requested.width)x\(requested.height) "
-                        + "is not a supported format; supported: "
-                        + Self.uniqueSupportedSizes(yuvFormats)
-                        .map { "\($0.width)x\($0.height)" }
-                        .joined(separator: ", "))
-            }
-            return requested
-        }()
-
-        // Among the 420f formats at that resolution, pick one whose supported frame-rate
-        // range contains `targetFps`, preferring a non-HDR-capable format
-        // (`isVideoHDRSupported == false`) so we run pure SDR when the sensor offers it;
-        // an HDR-capable-only resolution (the largest sizes) is still used, with HDR
-        // disabled below. An unsupported (resolution, fps) pair is rejected naming the
-        // frame rates valid at that resolution.
-        let formatsAtSize = yuvFormats.filter { fmt in
-            let d = CMVideoFormatDescriptionGetDimensions(fmt.formatDescription)
-            return Int(d.width) == targetSize.width && Int(d.height) == targetSize.height
-        }
-        let fpsCapable = formatsAtSize.filter { Self.formatSupportsFps($0, targetFps) }
-        guard
-            let chosenFormat = fpsCapable.first(where: { !$0.isVideoHDRSupported })
-                ?? fpsCapable.first
-        else {
-            throw EngineError.settingsConflict(
-                reason:
-                    "requested frame rate \(targetFps) fps is not supported at "
-                    + "\(targetSize.width)x\(targetSize.height); supported: "
-                    + Self.supportedFpsDescription(formatsAtSize))
-        }
-        let chosenSize = targetSize
+        // ── 2. Format selection, and the check of the settings against that format ──
+        // Nothing on the camera has changed when either throws.
+        let (chosenFormat, chosenSize) = try Self.selectFormat(
+            of: avDevice, requestedSize: requestedSize, targetFps: targetFps)
+        try checkSettings(SettingsLimits(format: chosenFormat, of: avDevice, fps: targetFps))
+        self.photoQualityPrioritization = photoQualityPrioritization
 
         // ── 3. Lock for configuration and apply format + frame rate ────────────────
         // Explicit unlock (no defer) so the lock scope closes before we "send"
@@ -191,6 +133,13 @@ final class CameraSession: @unchecked Sendable {
             throw EngineError.lockForConfigurationFailed
         }
 
+        do {
+            // An earlier session's custom exposure is still in force.
+            try avDevice.releaseCustomExposure()
+        } catch {
+            avDevice.unlockForConfiguration()
+            throw error
+        }
         avDevice.activeFormat = chosenFormat
         // HDR always off: extended-range tone-mapping fights the linear-light
         // normalization stage. Disable it explicitly on the selected format
@@ -433,10 +382,94 @@ final class CameraSession: @unchecked Sendable {
             using: photoOutput, on: sessionQueue, quality: photoQualityPrioritization)
     }
 
-    /// Re-select device format for new resolution.
+    // MARK: - Format selection
+
+    /// The camera that `configure` uses (D-08).
+    private static func backCamera() throws -> AVCaptureDevice {
+        // Use the default API per architecture/03-camera-session.md §Device selection.
+        guard
+            let avDevice = AVCaptureDevice.default(
+                .builtInWideAngleCamera, for: .video, position: .back
+            )
+        else {
+            throw EngineError.noBackCamera
+        }
+        return avDevice
+    }
+
+    #if DEBUG
+    /// Test-only: what the camera would take after `configure` with this size and frame rate.
+    static func _limitsForTest(requestedSize: Size?, targetFps: Int) throws -> SettingsLimits {
+        let avDevice = try backCamera()
+        let (format, _) = try selectFormat(of: avDevice, requestedSize: requestedSize, targetFps: targetFps)
+        return SettingsLimits(format: format, of: avDevice, fps: targetFps)
+    }
+    #endif
+
+    /// Always a full-range 420f format, with resolution and frame rate resolved
+    /// independently (configurable-frame-rate).
     ///
-    /// Stage 03 placeholder for `setResolution` (brief §4): re-select device format.
-    /// Stage 06 replaces with pool-resize. Runs on `sessionQueue` (ADR-07).
+    /// 420f (FullRange) is a hard invariant (state.md Decision §63): there is no
+    /// video-range fallback, and `configure` disables HDR.
+    private static func selectFormat(
+        of avDevice: AVCaptureDevice, requestedSize: Size?, targetFps: Int
+    ) throws -> (format: AVCaptureDevice.Format, size: Size) {
+        let yuvFormats: [AVCaptureDevice.Format] = avDevice.formats.filter { format in
+            CMFormatDescriptionGetMediaSubType(format.formatDescription)
+                == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+        }
+        guard !yuvFormats.isEmpty else {
+            throw EngineError.noSupportedFormat(
+                reason: "device exposes no full-range 420f capture format")
+        }
+
+        // Resolve the resolution first, independent of frame rate: the requested size,
+        // or — when nil — the largest 4:3 supported size (computed live, not hardcoded).
+        // A requested size not offered as 420f is rejected naming the supported set.
+        let targetSize: Size = try {
+            guard let requested = requestedSize else {
+                return Self.largestFourThreeSize(yuvFormats)
+            }
+            let exists = yuvFormats.contains { fmt in
+                let d = CMVideoFormatDescriptionGetDimensions(fmt.formatDescription)
+                return Int(d.width) == requested.width && Int(d.height) == requested.height
+            }
+            guard exists else {
+                throw EngineError.settingsConflict(
+                    reason:
+                        "requested capture resolution \(requested.width)x\(requested.height) "
+                        + "is not a supported format; supported: "
+                        + Self.uniqueSupportedSizes(yuvFormats)
+                        .map { "\($0.width)x\($0.height)" }
+                        .joined(separator: ", "))
+            }
+            return requested
+        }()
+
+        // Among the 420f formats at that resolution, pick one whose supported frame-rate
+        // range contains `targetFps`, preferring a non-HDR-capable format
+        // (`isVideoHDRSupported == false`) so we run pure SDR when the sensor offers it;
+        // an HDR-capable-only resolution (the largest sizes) is still used, with HDR
+        // disabled by `configure`. An unsupported (resolution, fps) pair is rejected
+        // naming the frame rates valid at that resolution.
+        let formatsAtSize = yuvFormats.filter { fmt in
+            let d = CMVideoFormatDescriptionGetDimensions(fmt.formatDescription)
+            return Int(d.width) == targetSize.width && Int(d.height) == targetSize.height
+        }
+        let fpsCapable = formatsAtSize.filter { Self.formatSupportsFps($0, targetFps) }
+        guard
+            let chosenFormat = fpsCapable.first(where: { !$0.isVideoHDRSupported })
+                ?? fpsCapable.first
+        else {
+            throw EngineError.settingsConflict(
+                reason:
+                    "requested frame rate \(targetFps) fps is not supported at "
+                    + "\(targetSize.width)x\(targetSize.height); supported: "
+                    + Self.supportedFpsDescription(formatsAtSize))
+        }
+        return (chosenFormat, targetSize)
+    }
+
     /// Unique selectable capture sizes from a FullRange format list, ≥640×480,
     /// sorted by area descending — mirrors `LiveCaptureDevice.supportedSizes` so the
     /// `requestedSize` validation message names the same set the picker advertises.
@@ -524,55 +557,70 @@ final class CameraSession: @unchecked Sendable {
         return (dev, match)
     }
 
-    /// Throws what `reconfigureSize(size)` would throw for an unusable `size`.
+    /// Throws what `reconfigureSize(size, keeping: settings)` would throw for an unusable
+    /// `size`, or for settings that the format of that size does not take.
     ///
     /// Changes nothing, so a caller can check before it stops a running session.
-    func validateReconfigure(to size: Size) async throws {
+    func validateReconfigure(to size: Size, keeping settings: CameraSettings) async throws {
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
             sessionQueue.async {
-                cont.resume(with: Result { _ = try self.formatForReconfigure(to: size) })
+                cont.resume(
+                    with: Result { _ = try self.checkedFormatForReconfigure(to: size, keeping: settings) })
             }
         }
     }
 
-    func reconfigureSize(_ size: Size) async throws {
+    private func checkedFormatForReconfigure(
+        to size: Size, keeping settings: CameraSettings
+    ) throws -> (device: AVCaptureDevice, format: AVCaptureDevice.Format) {
+        let (dev, format) = try formatForReconfigure(to: size)
+        try SettingsLimits(format: format, of: dev, fps: lockedFps).check(settings)
+        return (dev, format)
+    }
+
+    /// Changes the capture size and keeps the exposure and the zoom of `settings`.
+    func reconfigureSize(_ size: Size, keeping settings: CameraSettings) async throws {
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
             sessionQueue.async {
-                self.avSession.beginConfiguration()
-                defer { self.avSession.commitConfiguration() }
-
-                let dev: AVCaptureDevice
-                let match: AVCaptureDevice.Format
-                do {
-                    (dev, match) = try self.formatForReconfigure(to: size)
-                } catch {
-                    cont.resume(throwing: error)
-                    return
-                }
-                do {
-                    try dev.lockForConfiguration()
-                    dev.activeFormat = match
-                    dev.automaticallyAdjustsVideoHDREnabled = false
-                    if dev.activeFormat.isVideoHDRSupported {
-                        dev.isVideoHDREnabled = false
-                    }
-                    // Re-assert the near-focus restriction (configure sets it too;
-                    // re-applied here in case an activeFormat change resets it).
-                    if dev.isAutoFocusRangeRestrictionSupported {
-                        dev.autoFocusRangeRestriction = .near
-                    }
-                    let frameDuration = clampFrameDuration(
-                        CMTimeMake(value: 1, timescale: Int32(self.lockedFps)),
-                        toSupportedRanges: dev.activeFormat.videoSupportedFrameRateRanges)
-                    dev.activeVideoMinFrameDuration = frameDuration
-                    dev.activeVideoMaxFrameDuration = frameDuration
-                    dev.unlockForConfiguration()
-                    cont.resume()
-                } catch {
-                    cont.resume(throwing: EngineError.lockForConfigurationFailed)
-                }
+                cont.resume(with: Result { try self.changeFormat(to: size, keeping: settings) })
             }
         }
+    }
+
+    /// Caller must dispatch onto `sessionQueue` (ADR-07).
+    private func changeFormat(to size: Size, keeping settings: CameraSettings) throws {
+        avSession.beginConfiguration()
+        defer { avSession.commitConfiguration() }
+
+        let (dev, match) = try checkedFormatForReconfigure(to: size, keeping: settings)
+        do {
+            try dev.lockForConfiguration()
+        } catch {
+            throw EngineError.lockForConfigurationFailed
+        }
+        defer { dev.unlockForConfiguration() }
+
+        try dev.releaseCustomExposure()
+        dev.activeFormat = match
+        dev.automaticallyAdjustsVideoHDREnabled = false
+        if dev.activeFormat.isVideoHDRSupported {
+            dev.isVideoHDREnabled = false
+        }
+        // Re-assert the near-focus restriction (configure sets it too;
+        // re-applied here in case an activeFormat change resets it).
+        if dev.isAutoFocusRangeRestrictionSupported {
+            dev.autoFocusRangeRestriction = .near
+        }
+        let frameDuration = clampFrameDuration(
+            CMTimeMake(value: 1, timescale: Int32(lockedFps)),
+            toSupportedRanges: dev.activeFormat.videoSupportedFrameRateRanges)
+        dev.activeVideoMinFrameDuration = frameDuration
+        dev.activeVideoMaxFrameDuration = frameDuration
+
+        if settings.exposureMode == .manual, let durationNs = settings.exposureTimeNs, let iso = settings.iso {
+            try dev.setCustomExposure(durationNs: durationNs, iso: Float(iso))
+        }
+        if let zoom = settings.zoomRatio { try dev.setCheckedZoomFactor(zoom) }
     }
 
     // MARK: - Private event handlers
