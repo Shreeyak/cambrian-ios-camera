@@ -267,7 +267,7 @@ These land in `v2.3.0`.
 
 ---
 
-## 6. Changes after v2.3.0
+## 6. Changes in v2.3.1
 
 - **Fault recovery reopens the camera.** In v2.3.0 and earlier, the engine's own reopen
   after a stall or a runtime error threw `EngineError.alreadyOpen`. The state stayed
