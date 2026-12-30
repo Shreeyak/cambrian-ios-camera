@@ -343,6 +343,25 @@ public actor CameraEngine {
     /// Returns the last successfully committed settings, or nil if none have been applied.
     public func currentSettingsSnapshot() -> CameraSettings? { currentSettings }
 
+    /// The camera format in use and the settings that change its frames, or `nil` while there is no session.
+    ///
+    /// Read after `open` and after each resolution change, before
+    /// `streamConfigurationStream()` reports the new size. The frame rate is fixed at `open`.
+    public func currentCaptureFormatSnapshot() -> CaptureFormatInfo? { captureFormat }
+
+    private var captureFormat: CaptureFormatInfo?
+
+    /// Reads the format back from the camera and logs it.
+    private func refreshCaptureFormat(of session: CameraSession) async {
+        let format = await session.captureFormatInfo()
+        // The camera can close, or reopen, during the read.
+        guard cameraSession === session else { return }
+        captureFormat = format
+        if let format {
+            CameraKitLog.notice(.engine, "[format] \(format.logLine)")
+        }
+    }
+
     /// Returns the last applied `ProcessingParameters`, or nil if none have been applied.
     ///
     /// Symmetric with `currentSettingsSnapshot()`. Used by
@@ -654,6 +673,8 @@ public actor CameraEngine {
             }
         }
 
+        await refreshCaptureFormat(of: session)
+
         return SessionCapabilities(
             supportedSizes: supportedSizes,
             supportedFrameRates: supportedFrameRates,
@@ -740,6 +761,7 @@ public actor CameraEngine {
         // All of this session's state is cleared before the awaits below. An overlapping
         // close can finish during them, and the state then belongs to a newer session.
         cameraSession = nil
+        captureFormat = nil
         metalPipeline = nil
         // The end of an interruption that began while the recording was finalized would be
         // reported for the removed session, so recovery owns the state from here. `.error`
@@ -1363,6 +1385,8 @@ public actor CameraEngine {
         currentCropRegion = nil
         cropEnabled = false
         configuredCrop = nil
+        await refreshCaptureFormat(of: session)
+        guard cameraSession === session else { throw EngineError.notOpen }
         // Phase-2 §2c: emit active-config-changed.
         publishStreamConfiguration()
     }
@@ -1377,6 +1401,7 @@ public actor CameraEngine {
         guard cameraSession === session else { return }
         metalPipeline = previous
         await resumeDelivery(on: session)
+        await refreshCaptureFormat(of: session)
     }
 
     /// Reopens the GPU gate and restarts a stopped session, as far as the phase allows.

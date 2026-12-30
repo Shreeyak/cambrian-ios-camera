@@ -380,6 +380,9 @@ final class MetalPipeline: @unchecked Sendable {
     // queue — a benign one-shot race, same pattern as `framesToLog`.
     nonisolated(unsafe) var logNextCommit: Bool = false
 
+    // The frame metadata's shared values. Read and written on the delivery queue only (ADR-02).
+    nonisolated(unsafe) private var frameValues = FrameValuesCache()
+
     // Hook for Metal-level errors; set by engine after init.
     var onMetalError: (@Sendable (MetalError) -> Void)?
 
@@ -844,8 +847,10 @@ final class MetalPipeline: @unchecked Sendable {
         // frame-metadata-signals: this frame's own exposure, and the device's newest report
         // as the frame arrives. No report before the first KVO snapshot → all-unknown →
         // `settled == false` (fail-safe: never seed pre-snapshot).
+        let sensor = SensorAttachment(sampleBuffer: sampleBuffer)
         let frameMeta = CameraFrameMetadata(
-            exposure: FrameExposure(sampleBuffer: sampleBuffer), report: deviceReport.latest)
+            exposure: FrameExposure(sampleBuffer: sampleBuffer, sensor: sensor),
+            values: frameValues.values(report: deviceReport.latest, attachment: sensor))
         let fn = frameNumber
         let naturalTap = naturalPair.map {
             NaturalTap(texture: $0.texture, buffer: $0.buffer, timestampNs: captureTime.timestampNanoseconds)

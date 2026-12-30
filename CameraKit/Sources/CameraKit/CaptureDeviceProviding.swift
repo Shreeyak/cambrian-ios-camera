@@ -717,9 +717,9 @@ private func wbSettledWait(avDevice: AVCaptureDevice) async {
     }
 }
 
-// MARK: - Format-dump helpers (file-private, used by LiveCaptureDevice.dumpAllFormats)
+// MARK: - Format description helpers
 
-private func fourCC(_ code: FourCharCode) -> String {
+func fourCC(_ code: FourCharCode) -> String {
     let bytes: [UInt8] = [
         UInt8((code >> 24) & 0xFF),
         UInt8((code >> 16) & 0xFF),

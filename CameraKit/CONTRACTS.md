@@ -437,6 +437,13 @@ public func currentStateSnapshot() -> SessionState { stateMachine.current }
 ⋮----
 public func currentSettingsSnapshot() -> CameraSettings? { currentSettings }
 ⋮----
+public func currentCaptureFormatSnapshot() -> CaptureFormatInfo? { captureFormat }
+⋮----
+private var captureFormat: CaptureFormatInfo?
+⋮----
+private func refreshCaptureFormat(of session: CameraSession) async {
+let format = await session.captureFormatInfo()
+⋮----
 public func currentProcessingParametersSnapshot() -> ProcessingParameters? {
 ⋮----
 public func open(configuration: OpenConfiguration = OpenConfiguration()) async throws
@@ -980,6 +987,7 @@ func close() async
 func currentStateSnapshot() -> SessionState
 func currentSettingsSnapshot() -> CameraSettings?
 func currentProcessingParametersSnapshot() -> ProcessingParameters?
+func currentCaptureFormatSnapshot() -> CaptureFormatInfo?
 ⋮----
 func stateStream() -> AsyncStream<SessionState>
 func errorStream() -> AsyncStream<CameraError>
@@ -1016,6 +1024,8 @@ func disableBlackPoint() async
 func clearBlackPoint() async
 ⋮----
 nonisolated func currentPixelBuffer(stream: StreamId) -> CVPixelBuffer?
+⋮----
+public func currentCaptureFormatSnapshot() -> CaptureFormatInfo? { nil }
 ```
 
 ## File: CameraKit/Sources/CameraKit/CameraFrameMetadata.swift
@@ -1030,17 +1040,40 @@ public let exposureState: ExposureState
 private let exposureDurationNs: UInt32
 private let exposureGain: Float
 private let exposureExifISO: Float
-private let report: DeviceReport?
+private let shared: FrameValues?
 ⋮----
 public var exposure: FrameExposure? {
 ⋮----
-public var device: DeviceReading? { report?.reading }
+public var device: DeviceReading? { shared?.report?.reading }
+⋮----
+public var systemProcessing: SystemProcessing? { shared?.systemProcessing }
 ⋮----
 public init(
 ⋮----
+let report = device.map {
+⋮----
 init(exposure: FrameExposure?, report: DeviceReport?) {
 ⋮----
+init(exposure: FrameExposure?, values: FrameValues?) {
+⋮----
 private init(
+⋮----
+final class FrameValues: Sendable, Hashable {
+let report: DeviceReport?
+let systemProcessing: SystemProcessing?
+⋮----
+init?(report: DeviceReport?, systemProcessing: SystemProcessing?) {
+⋮----
+func hash(into hasher: inout Hasher) {
+⋮----
+struct FrameValuesCache {
+private var values: FrameValues?
+private var firstFrameEntries: [String: SystemProcessingValue]?
+⋮----
+mutating func values(report: DeviceReport?, attachment: SensorAttachment?) -> FrameValues? {
+⋮----
+let strength = attachment?.temporalNoiseReductionStrength
+let hasProcessing = firstFrameEntries != nil
 ⋮----
 public struct FrameExposure: Sendable, Hashable {
 ⋮----
@@ -1054,27 +1087,16 @@ public init(durationNs: Int64, gain: Float?, exifISO: Float) {
 ⋮----
 init?(sampleBuffer: CMSampleBuffer) {
 ⋮----
-let sensor = CMSampleBufferGetImageBuffer(sampleBuffer)
+init?(sampleBuffer: CMSampleBuffer, sensor: SensorAttachment?) {
 ⋮----
 var gain: Double?
 ⋮----
 private enum SensorKey {
-nonisolated(unsafe) static let dictionary = "MetadataDictionary" as CFString
 nonisolated(unsafe) static let exposureTime = "ExposureTime" as CFString
 nonisolated(unsafe) static let analogGain = "AGC" as CFString
 nonisolated(unsafe) static let digitalGain = "sensorDGain" as CFString
 nonisolated(unsafe) static let processorGain = "ispDGain" as CFString
 nonisolated(unsafe) static let processorGainExpansion = "ispDGainRangeExpansionFactor" as CFString
-⋮----
-private struct Attachment {
-private let dictionary: CFDictionary
-⋮----
-init?(_ value: CFTypeRef?) {
-⋮----
-private func value(_ key: CFString) -> AnyObject? {
-⋮----
-func number(_ key: CFString) -> Double? { (value(key) as? NSNumber)?.doubleValue }
-func firstNumber(_ key: CFString) -> Double? {
 ⋮----
 public struct DeviceReading: Sendable, Hashable {
 ⋮----
@@ -1098,8 +1120,6 @@ let exposureState: ExposureState
 init(
 ⋮----
 convenience init(_ snapshot: DeviceStateSnapshot) {
-⋮----
-func hash(into hasher: inout Hasher) {
 ⋮----
 public enum FocusState: String, Sendable, Hashable {
 ⋮----
@@ -1243,6 +1263,23 @@ let fpsCapable = formatsAtSize.filter { Self.formatSupportsFps($0, lockedFps) }
 func validateReconfigure(to size: Size, keeping settings: CameraSettings) async throws {
 ⋮----
 private func checkedFormatForReconfigure(
+⋮----
+func captureFormatInfo() async -> CaptureFormatInfo? {
+⋮----
+private func readCaptureFormatInfo() -> CaptureFormatInfo? {
+let input = avSession.inputs.compactMap { $0 as? AVCaptureDeviceInput }.first
+⋮----
+let format = dev.activeFormat
+let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+⋮----
+func rate(_ duration: CMTime) -> Double {
+let seconds = CMTimeGetSeconds(duration)
+⋮----
+let colorSpace =
+⋮----
+let stabilization = videoOutput.connection(with: .video).map { connection in
+⋮----
+let exposureRange = format.exposureDurationRangeNs
 ⋮----
 func reconfigureSize(_ size: Size, keeping settings: CameraSettings) async throws {
 ⋮----
@@ -1608,12 +1645,49 @@ let resumeOnce: @Sendable () -> Void = {
 ⋮----
 private func wbSettledWait(avDevice: AVCaptureDevice) async {
 ⋮----
-private func fourCC(_ code: FourCharCode) -> String {
+func fourCC(_ code: FourCharCode) -> String {
 let bytes: [UInt8] = [
 ⋮----
 private func bitDepthRangeTag(_ pixelFormat: FourCharCode) -> String {
 ⋮----
 func clampFrameDuration(_ desired: CMTime, toSupportedRanges ranges: [AVFrameRateRange]) -> CMTime {
+```
+
+## File: CameraKit/Sources/CameraKit/CaptureFormatInfo.swift
+```swift
+public struct CaptureFormatInfo: Sendable, Hashable, Codable {
+⋮----
+public let width: Int
+public let height: Int
+⋮----
+public let minFrameRate: Double
+public let maxFrameRate: Double
+⋮----
+public let formatMaxFrameRate: Double
+⋮----
+public let pixelFormat: String
+public let isVideoBinned: Bool
+public let isVideoHDRSupported: Bool
+public let isVideoHDREnabled: Bool
+public let automaticallyAdjustsVideoHDREnabled: Bool
+public let isLowLightBoostEnabled: Bool
+⋮----
+public let colorSpace: String
+⋮----
+public let videoStabilizationMode: String?
+public let isGlobalToneMappingEnabled: Bool
+⋮----
+public let minExposureDurationNs: Int64
+public let maxExposureDurationNs: Int64
+public let minISO: Float
+public let maxISO: Float
+public let sessionPreset: String
+⋮----
+public let formatDescription: String
+⋮----
+public init(
+⋮----
+var logLine: String {
 ```
 
 ## File: CameraKit/Sources/CameraKit/Clock.swift
@@ -2006,6 +2080,8 @@ private let submissionGate: ManagedAtomic<Bool>
 ⋮----
 private let engineSessionToken: ManagedAtomic<UInt64>
 ⋮----
+nonisolated(unsafe) private var frameValues = FrameValuesCache()
+⋮----
 var onMetalError: (@Sendable (MetalError) -> Void)?
 ⋮----
 private let encoderPool: CVPixelBufferPool
@@ -2086,6 +2162,7 @@ let logFirstAfterGate = logNextCommit
 ⋮----
 let captureTime = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
 ⋮----
+let sensor = SensorAttachment(sampleBuffer: sampleBuffer)
 let frameMeta = CameraFrameMetadata(
 ⋮----
 let fn = frameNumber
@@ -2732,6 +2809,50 @@ public let activeCaptureResolution: Size
 public let activeCropRegion: Rect
 ⋮----
 public init(activeCaptureResolution: Size, activeCropRegion: Rect) {
+```
+
+## File: CameraKit/Sources/CameraKit/SystemProcessing.swift
+```swift
+public struct SystemProcessing: Sendable, Hashable, Codable {
+⋮----
+public let temporalNoiseReductionStrength: Int?
+⋮----
+public let firstFrameEntries: [String: SystemProcessingValue]
+⋮----
+public init(temporalNoiseReductionStrength: Int?, firstFrameEntries: [String: SystemProcessingValue]) {
+⋮----
+public enum SystemProcessingValue: Sendable, Hashable, Codable {
+⋮----
+let container = try decoder.singleValueContainer()
+⋮----
+public func encode(to encoder: any Encoder) throws {
+var container = encoder.singleValueContainer()
+⋮----
+static let strengthKey = "TemporalNoiseReductionBand0Strength"
+private static let keyParts = ["Noise", "Temporal", "HDR", "Binning", "Sharp", "Tone", "Gain"]
+⋮----
+static func entries(in metadata: [String: Any]) -> [String: SystemProcessingValue] {
+var entries: [String: SystemProcessingValue] = [:]
+⋮----
+struct SensorAttachment {
+⋮----
+private nonisolated(unsafe) static let dictionaryKey = "MetadataDictionary" as CFString
+private nonisolated(unsafe) static let strengthKey = SystemProcessing.strengthKey as CFString
+⋮----
+private let dictionary: CFDictionary
+⋮----
+init?(_ value: CFTypeRef?) {
+⋮----
+init?(sampleBuffer: CMSampleBuffer) {
+⋮----
+private func value(_ key: CFString) -> AnyObject? {
+⋮----
+func number(_ key: CFString) -> Double? { (value(key) as? NSNumber)?.doubleValue }
+func firstNumber(_ key: CFString) -> Double? {
+⋮----
+var temporalNoiseReductionStrength: Int? { (value(Self.strengthKey) as? NSNumber)?.intValue }
+⋮----
+var processingEntries: [String: SystemProcessingValue] {
 ```
 
 ## File: CameraKit/Sources/CameraKit/TexturePoolManager.swift
