@@ -28,7 +28,9 @@ between formats:
 | `VideoIsBinned` | 8-9, 18-23, 28-31, 36-37 |
 | `SIFRBinningFactor` | 8-9, 18-23, 28-31, 36-37 |
 
-The values of the other entries (size, sensor crop, frame rates and so on) were not logged.
+The values of the other entries (size, sensor crop, frame rates and so on) were not logged. The public Video HDR flag
+in the table below is set on more formats than carry the hidden `HDRSupported` entry; what the hidden entry means is
+unknown.
 
 ## The 48 formats
 
