@@ -13,14 +13,14 @@ struct SystemProcessingTests {
         let metadata: [String: Any] = [
             "TemporalNoiseReductionBand0Strength": 255, "SpatialNoiseLevel": 1.5, "HDRMode": "off",
             "BinningFactor": 2, "SharpeningStrength": 3, "ToneCurve": "linear", "ispDGain": 256,
-            "ExposureTime": 0.01, "NoiseTable": [1, 2], "GainMap": ["a": 1], "HDRData": Data([1]),
-            "NoiseRatio": Double.nan,
+            "ExposureTime": 0.01, "NoiseTable": [1, 2], "ToneMap": ["a": 1], "HDRData": Data([1]),
+            "NoiseRatio": Double.nan, "ToneGain": 2,
         ]
 
         #expect(
             SystemProcessing.entries(in: metadata) == [
                 "SpatialNoiseLevel": .number(1.5), "HDRMode": .string("off"), "BinningFactor": .number(2),
-                "SharpeningStrength": .number(3), "ToneCurve": .string("linear"), "ispDGain": .number(256),
+                "SharpeningStrength": .number(3), "ToneCurve": .string("linear"),
             ])
     }
 
@@ -33,13 +33,13 @@ struct SystemProcessingTests {
     @Test("reads the strength and the entries from a frame's pixel buffer")
     func readsFrame() throws {
         var cache = FrameValuesCache()
-        let buffer = try sampleBuffer(["TemporalNoiseReductionBand0Strength": 255, "sensorDGain": 300])
+        let buffer = try sampleBuffer(["TemporalNoiseReductionBand0Strength": 255, "BinningFactor": 2])
 
         let processing = cache.values(report: nil, attachment: SensorAttachment(sampleBuffer: buffer))?
             .systemProcessing
 
         #expect(processing?.temporalNoiseReductionStrength == 255)
-        #expect(processing?.firstFrameEntries == ["sensorDGain": .number(300)])
+        #expect(processing?.firstFrameEntries == ["BinningFactor": .number(2)])
     }
 
     @Test("the strength follows each frame and the entries stay those of the first")
@@ -51,16 +51,18 @@ struct SystemProcessingTests {
 
         // A frame without the dictionary does not settle the entries.
         #expect(try values(nil) == nil)
-        let first = try values(["TemporalNoiseReductionBand0Strength": 255, "sensorDGain": 300])
-        let same = try values(["TemporalNoiseReductionBand0Strength": 255, "sensorDGain": 400])
-        let changed = try values(["TemporalNoiseReductionBand0Strength": 100, "sensorDGain": 500])
-        let absent = try values(["sensorDGain": 500])
+        let first = try values(["TemporalNoiseReductionBand0Strength": 255, "NoiseLevel": 300])
+        let same = try values(["TemporalNoiseReductionBand0Strength": 255, "NoiseLevel": 400])
+        let changed = try values(["TemporalNoiseReductionBand0Strength": 100, "NoiseLevel": 500])
+        let absent = try values(["NoiseLevel": 500])
+        let bare = try values(nil)
 
         #expect(first === same)
         #expect(changed?.systemProcessing?.temporalNoiseReductionStrength == 100)
-        #expect(changed?.systemProcessing?.firstFrameEntries == ["sensorDGain": .number(300)])
+        #expect(changed?.systemProcessing?.firstFrameEntries == ["NoiseLevel": .number(300)])
         #expect(absent?.systemProcessing?.temporalNoiseReductionStrength == nil)
-        #expect(absent?.systemProcessing?.firstFrameEntries == ["sensorDGain": .number(300)])
+        #expect(absent?.systemProcessing?.firstFrameEntries == ["NoiseLevel": .number(300)])
+        #expect(bare?.systemProcessing?.firstFrameEntries == ["NoiseLevel": .number(300)])
     }
 
     @Test("the frame's metadata carries the values, and stays within 24 bytes")

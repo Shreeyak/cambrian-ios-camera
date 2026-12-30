@@ -345,17 +345,15 @@ public actor CameraEngine {
 
     /// The camera format in use and the settings that change its frames, or `nil` while there is no session.
     ///
-    /// Read after `open` and after each resolution change, before
-    /// `streamConfigurationStream()` reports the new size. The frame rate is fixed at `open`.
+    /// Read when the camera is configured and before it starts, at `open`, a recovery reopen
+    /// and a resolution change. It is therefore set before `stateStream()` reports `.streaming`
+    /// and before `streamConfigurationStream()` reports the new size. The frame rate is fixed
+    /// at `open`.
     public func currentCaptureFormatSnapshot() -> CaptureFormatInfo? { captureFormat }
 
     private var captureFormat: CaptureFormatInfo?
 
-    /// Reads the format back from the camera and logs it.
-    private func refreshCaptureFormat(of session: CameraSession) async {
-        let format = await session.captureFormatInfo()
-        // The camera can close, or reopen, during the read.
-        guard cameraSession === session else { return }
+    private func storeCaptureFormat(_ format: CaptureFormatInfo?) {
         captureFormat = format
         if let format {
             CameraKitLog.notice(.engine, "[format] \(format.logLine)")
@@ -437,21 +435,23 @@ public actor CameraEngine {
         let settingsToCome =
             fromRecovery
             ? nil : configuration.initialSettings.map(mergedOntoCurrentSettings) ?? currentSettings
-        let (device, captureSize): (any CaptureDeviceProviding, Size) = try session.sessionQueue.sync {
-            // Validate-and-apply the requested capture resolution against the device's
-            // supported formats (camera-crop-config D1): unsupported → settingsConflict;
-            // nil → device default.
-            try session.configure(
-                deliveryQueue: delivery,
-                sampleBufferDelegate: delegate,
-                requestedSize: configuration.captureResolution,
-                targetFps: configuration.targetFps ?? Constants.frameRateTargetFPS,
-                orientationAngleDeg: configuration.captureOrientationAngleDeg,
-                photoQualityPrioritization: configuration.photoQualityPrioritization,
-                checkSettings: { limits in
-                    if let settingsToCome { try limits.check(SettingsCoupling.coupled(settingsToCome)) }
-                })
-        }
+        let (device, captureSize, openFormat): (any CaptureDeviceProviding, Size, CaptureFormatInfo?) =
+            try session.sessionQueue.sync {
+                // Validate-and-apply the requested capture resolution against the device's
+                // supported formats (camera-crop-config D1): unsupported → settingsConflict;
+                // nil → device default.
+                let configured = try session.configure(
+                    deliveryQueue: delivery,
+                    sampleBufferDelegate: delegate,
+                    requestedSize: configuration.captureResolution,
+                    targetFps: configuration.targetFps ?? Constants.frameRateTargetFPS,
+                    orientationAngleDeg: configuration.captureOrientationAngleDeg,
+                    photoQualityPrioritization: configuration.photoQualityPrioritization,
+                    checkSettings: { limits in
+                        if let settingsToCome { try limits.check(SettingsCoupling.coupled(settingsToCome)) }
+                    })
+                return (configured.device, configured.captureSize, session.readCaptureFormatInfo())
+            }
 
         // 4. Metal pipeline.
         // Crop-on-open (camera-crop-config D3): separate crop *policy* (enabled vs
@@ -508,6 +508,8 @@ public actor CameraEngine {
 
         // 6. Store state.
         self.cameraSession = session
+        // Stored with the session, so that whoever sees `.streaming` can read it.
+        storeCaptureFormat(openFormat)
         session.onSessionEvent = { [weak self, weak session] event in
             Task { [weak self, weak session] in
                 guard let session else { return }
@@ -672,8 +674,6 @@ public actor CameraEngine {
                 throw EngineError.sessionLifecycleTimeout
             }
         }
-
-        await refreshCaptureFormat(of: session)
 
         return SessionCapabilities(
             supportedSizes: supportedSizes,
@@ -1359,8 +1359,10 @@ public actor CameraEngine {
         metalPipeline = nil
         await session.stopRunningAsync()
         do {
-            try await session.reconfigureSize(size, keeping: currentSettings ?? CameraSettings())
+            let format = try await session.reconfigureSize(size, keeping: currentSettings ?? CameraSettings())
             guard cameraSession === session else { throw EngineError.notOpen }
+            // Before delivery resumes, so that no frame of the new size meets the old format.
+            storeCaptureFormat(format)
             saveNextFrameNumber()
             let pipeline = try makePipeline(captureSize: size)
             metalPipeline = pipeline
@@ -1385,8 +1387,6 @@ public actor CameraEngine {
         currentCropRegion = nil
         cropEnabled = false
         configuredCrop = nil
-        await refreshCaptureFormat(of: session)
-        guard cameraSession === session else { throw EngineError.notOpen }
         // Phase-2 §2c: emit active-config-changed.
         publishStreamConfiguration()
     }
@@ -1396,12 +1396,12 @@ public actor CameraEngine {
         guard cameraSession === session, let previous = _metalPipeline.latest else { return }
         // Undoes the device change when it was the new pipeline that failed. If the
         // device refused the change, it is still at this size.
-        try? await session.reconfigureSize(
+        let format = try? await session.reconfigureSize(
             previous.captureSize, keeping: currentSettings ?? CameraSettings())
         guard cameraSession === session else { return }
+        if let format { storeCaptureFormat(format) }
         metalPipeline = previous
         await resumeDelivery(on: session)
-        await refreshCaptureFormat(of: session)
     }
 
     /// Reopens the GPU gate and restarts a stopped session, as far as the phase allows.

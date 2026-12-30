@@ -441,8 +441,7 @@ public func currentCaptureFormatSnapshot() -> CaptureFormatInfo? { captureFormat
 ⋮----
 private var captureFormat: CaptureFormatInfo?
 ⋮----
-private func refreshCaptureFormat(of session: CameraSession) async {
-let format = await session.captureFormatInfo()
+private func storeCaptureFormat(_ format: CaptureFormatInfo?) {
 ⋮----
 public func currentProcessingParametersSnapshot() -> ProcessingParameters? {
 ⋮----
@@ -461,6 +460,8 @@ let delegate = CaptureDelegate()
 let delivery = DispatchQueue(label: "com.cambrian.camerakit.delivery", qos: .userInitiated)
 ⋮----
 let settingsToCome =
+⋮----
+let configured = try session.configure(
 ⋮----
 let openOutputSize: Size?
 let openCropOrigin: (x: Int, y: Int)
@@ -597,9 +598,13 @@ var g = p
 ⋮----
 public func setResolution(size: Size) async throws {
 ⋮----
+let format = try await session.reconfigureSize(size, keeping: currentSettings ?? CameraSettings())
+⋮----
 let pipeline = try makePipeline(captureSize: size)
 ⋮----
 private func restorePipelineAfterFailedChange(on session: CameraSession) async {
+⋮----
+let format = try? await session.reconfigureSize(
 ⋮----
 private func resumeDelivery(on session: CameraSession) async {
 ⋮----
@@ -1264,9 +1269,7 @@ func validateReconfigure(to size: Size, keeping settings: CameraSettings) async 
 ⋮----
 private func checkedFormatForReconfigure(
 ⋮----
-func captureFormatInfo() async -> CaptureFormatInfo? {
-⋮----
-private func readCaptureFormatInfo() -> CaptureFormatInfo? {
+func readCaptureFormatInfo() -> CaptureFormatInfo? {
 let input = avSession.inputs.compactMap { $0 as? AVCaptureDeviceInput }.first
 ⋮----
 let format = dev.activeFormat
@@ -1281,7 +1284,7 @@ let stabilization = videoOutput.connection(with: .video).map { connection in
 ⋮----
 let exposureRange = format.exposureDurationRangeNs
 ⋮----
-func reconfigureSize(_ size: Size, keeping settings: CameraSettings) async throws {
+func reconfigureSize(_ size: Size, keeping settings: CameraSettings) async throws -> CaptureFormatInfo? {
 ⋮----
 private func changeFormat(to size: Size, keeping settings: CameraSettings) throws {
 ⋮----
@@ -2829,7 +2832,7 @@ public func encode(to encoder: any Encoder) throws {
 var container = encoder.singleValueContainer()
 ⋮----
 static let strengthKey = "TemporalNoiseReductionBand0Strength"
-private static let keyParts = ["Noise", "Temporal", "HDR", "Binning", "Sharp", "Tone", "Gain"]
+private static let keyParts = ["Noise", "Temporal", "HDR", "Binning", "Sharp", "Tone"]
 ⋮----
 static func entries(in metadata: [String: Any]) -> [String: SystemProcessingValue] {
 var entries: [String: SystemProcessingValue] = [:]

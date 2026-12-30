@@ -8,10 +8,11 @@ import Foundation
 public struct SystemProcessing: Sendable, Hashable, Codable {
     /// The strength of temporal noise reduction on this very frame, or `nil` if the frame did not carry it.
     public let temporalNoiseReductionStrength: Int?
-    /// The other entries whose key contains Noise, Temporal, HDR, Binning, Sharp, Tone or Gain.
+    /// The other entries whose key contains Noise, Temporal, HDR, Binning, Sharp or Tone, and not Gain.
     ///
     /// Read once, from the first frame that carried the dictionary after `open`, a resolution change
-    /// or a crop change. An entry that follows the scene, such as a gain, has moved on since.
+    /// or a crop change, and held on later frames, those without a dictionary included. An entry that
+    /// follows the scene has moved on since. ``FrameExposure/gain`` has each frame's gain.
     public let firstFrameEntries: [String: SystemProcessingValue]
 
     public init(temporalNoiseReductionStrength: Int?, firstFrameEntries: [String: SystemProcessingValue]) {
@@ -45,14 +46,15 @@ public enum SystemProcessingValue: Sendable, Hashable, Codable {
 
 extension SystemProcessing {
     static let strengthKey = "TemporalNoiseReductionBand0Strength"
-    private static let keyParts = ["Noise", "Temporal", "HDR", "Binning", "Sharp", "Tone", "Gain"]
+    private static let keyParts = ["Noise", "Temporal", "HDR", "Binning", "Sharp", "Tone"]
 
     /// The entries about processing, without the strength, which is read frame by frame.
     ///
     /// Nested values are left out, as are numbers that JSON cannot hold.
     static func entries(in metadata: [String: Any]) -> [String: SystemProcessingValue] {
         var entries: [String: SystemProcessingValue] = [:]
-        for (key, value) in metadata where key != strengthKey && keyParts.contains(where: key.contains) {
+        for (key, value) in metadata
+        where key != strengthKey && !key.contains("Gain") && keyParts.contains(where: key.contains) {
             if let number = value as? NSNumber, number.doubleValue.isFinite {
                 entries[key] = .number(number.doubleValue)
             } else if let string = value as? String {

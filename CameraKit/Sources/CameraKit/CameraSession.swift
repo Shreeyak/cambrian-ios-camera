@@ -580,14 +580,8 @@ final class CameraSession: @unchecked Sendable {
 
     /// The active format with the read-backs of the camera, connection and session.
     ///
-    /// `nil` before `configure`. Read on `sessionQueue` (ADR-07).
-    func captureFormatInfo() async -> CaptureFormatInfo? {
-        await withCheckedContinuation { (cont: CheckedContinuation<CaptureFormatInfo?, Never>) in
-            sessionQueue.async { cont.resume(returning: self.readCaptureFormatInfo()) }
-        }
-    }
-
-    private func readCaptureFormatInfo() -> CaptureFormatInfo? {
+    /// `nil` before `configure`. Caller must dispatch onto `sessionQueue` (ADR-07).
+    func readCaptureFormatInfo() -> CaptureFormatInfo? {
         let input = avSession.inputs.compactMap { $0 as? AVCaptureDeviceInput }.first
         guard let dev = input?.device else { return nil }
         let format = dev.activeFormat
@@ -639,10 +633,16 @@ final class CameraSession: @unchecked Sendable {
     }
 
     /// Changes the capture size and keeps the exposure and the zoom of `settings`.
-    func reconfigureSize(_ size: Size, keeping settings: CameraSettings) async throws {
-        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+    ///
+    /// Returns the format as `readCaptureFormatInfo()` reads it after the change.
+    func reconfigureSize(_ size: Size, keeping settings: CameraSettings) async throws -> CaptureFormatInfo? {
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<CaptureFormatInfo?, Error>) in
             sessionQueue.async {
-                cont.resume(with: Result { try self.changeFormat(to: size, keeping: settings) })
+                cont.resume(
+                    with: Result {
+                        try self.changeFormat(to: size, keeping: settings)
+                        return self.readCaptureFormatInfo()
+                    })
             }
         }
     }

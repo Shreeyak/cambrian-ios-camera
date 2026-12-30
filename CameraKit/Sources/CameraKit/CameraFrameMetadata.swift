@@ -13,8 +13,13 @@ import ImageIO
 /// (`FrameResult.diagnosticsJSON`). Rule (frame-metadata-signals): anything a
 /// consumer makes a control decision on is a typed member here.
 ///
-/// The camera's values come from two places with different meanings:
-/// - ``exposure`` and ``systemProcessing`` were written on the frame's own buffer.
+/// The camera's values come from three places with different meanings:
+/// - ``exposure`` and ``SystemProcessing/temporalNoiseReductionStrength`` were written on the
+///   frame's own buffer.
+/// - ``SystemProcessing/firstFrameEntries`` comes from the first frame that carried the camera's
+///   dictionary after the pipeline was configured. A later frame holds it even when that frame
+///   has no dictionary. The system's gains are not among its entries, because ``exposure`` has
+///   this frame's in ``FrameExposure/gain``.
 /// - ``device`` is the newest reading of the camera device when the frame arrived.
 ///
 /// Consumers downcast `Frame.metadata` to this type at the camera-source
@@ -57,8 +62,8 @@ public struct CameraFrameMetadata: FrameMetadata, Hashable {
 
     /// What the system says it did to the frames, or `nil` until a buffer has carried its dictionary.
     ///
-    /// The noise-reduction strength is this frame's, and `nil` on a frame that does not say; see
-    /// ``SystemProcessing/firstFrameEntries`` for the rest.
+    /// Only the noise-reduction strength is read from this frame, and it is `nil` on a frame that
+    /// does not say. ``SystemProcessing/firstFrameEntries`` is from an earlier or this frame.
     public var systemProcessing: SystemProcessing? { shared?.systemProcessing }
 
     /// Designated init.
