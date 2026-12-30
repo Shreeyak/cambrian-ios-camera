@@ -1,6 +1,7 @@
 /// The camera format in use, and the settings of the camera and session that change its frames.
 ///
-/// Read back from the camera after `open` and after each resolution change.
+/// Read back from the camera when it is configured, before it starts: at `open`, a recovery
+/// reopen and a resolution change.
 /// See ``CameraEngine/currentCaptureFormatSnapshot()``.
 public struct CaptureFormatInfo: Sendable, Hashable, Codable {
     /// Width of the camera's buffers, before any crop.

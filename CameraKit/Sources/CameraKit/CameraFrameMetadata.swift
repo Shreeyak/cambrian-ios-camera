@@ -63,7 +63,8 @@ public struct CameraFrameMetadata: FrameMetadata, Hashable {
     /// What the system says it did to the frames, or `nil` until a buffer has carried its dictionary.
     ///
     /// Only the noise-reduction strength is read from this frame, and it is `nil` on a frame that
-    /// does not say. ``SystemProcessing/firstFrameEntries`` is from an earlier or this frame.
+    /// does not say. ``SystemProcessing/firstFrameEntries`` comes from the first frame that carried
+    /// the dictionary after the pipeline was configured, which can be an earlier frame.
     public var systemProcessing: SystemProcessing? { shared?.systemProcessing }
 
     /// Designated init.

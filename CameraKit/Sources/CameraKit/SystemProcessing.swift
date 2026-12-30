@@ -1,9 +1,11 @@
 import CoreMedia
 import Foundation
 
-/// What the camera system says it did to a frame, so that a recording can state it.
+/// What the camera system says it did to the frames, so that a recording can state it.
 ///
-/// Apple documents none of this. It comes from the metadata dictionary that the camera attaches
+/// Only ``temporalNoiseReductionStrength`` is read from each frame; ``firstFrameEntries`` is read
+/// once per configuration. The system's gains are left out of the entries, because
+/// ``FrameExposure/gain`` has each frame's. Apple documents none of this. It comes from the metadata dictionary that the camera attaches
 /// to each frame's pixel buffer, and another device or system version may write other keys.
 public struct SystemProcessing: Sendable, Hashable, Codable {
     /// The strength of temporal noise reduction on this very frame, or `nil` if the frame did not carry it.

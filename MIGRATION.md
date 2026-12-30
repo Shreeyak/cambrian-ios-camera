@@ -356,4 +356,5 @@ Additive, Swift only; no call site changes.
   settings that change its frames, as a `Codable` `CaptureFormatInfo`.
   `CameraEngineProtocol` requires it, with a default that returns `nil`.
 - `CameraFrameMetadata.systemProcessing` carries each frame's temporal noise-reduction
-  strength, and the other processing entries of the first frame after a configuration change.
+  strength. Its other processing entries, gains excluded, come from the first frame that carried
+  the camera's dictionary after `open`, a resolution change or a crop change.

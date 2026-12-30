@@ -31,7 +31,7 @@ struct CaptureFormatDeviceTests {
         let configurations = await engine.streamConfigurationStream()
         let capabilities = try await engine.open()
         let size = try #require(
-            capabilities.supportedSizes.first { $0 != capabilities.activeCaptureResolution })
+            capabilities.supportedSizes.last { $0 != capabilities.activeCaptureResolution })
         let observed = Task { () -> CaptureFormatInfo? in
             for await configuration in configurations where configuration.activeCaptureResolution == size {
                 return await engine.currentCaptureFormatSnapshot()
