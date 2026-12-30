@@ -635,6 +635,17 @@ underlying issue and ask again — do not `--amend` around it.
   bottom overlay (toolbar, control bar) over full-screen camera/Metal views. It
   anchors the bar explicitly at the safe area edge regardless of how the ZStack's
   children are sized or layered.
+- **Set `isShutterSoundSuppressionEnabled = true` on every `AVCapturePhotoSettings`
+  when the output reports `isShutterSoundSuppressionSupported`.** Otherwise a stream
+  of stills plays the shutter sound once per still.
+- **Under the `.photo` preset, set the video output's
+  `automaticallyConfiguresOutputBufferDimensions = false`, then
+  `deliversPreviewSizedOutputBuffers = false`.** By default it delivers 2186x1640,
+  not 4032x3024 (A16 iPad; 22 fps with automatic exposure in that run).
+- **Find out whether video frames are blended by measuring the likeness of successive
+  frames** (`TemporalBlendingDeviceTests`, branch `probe-exposure`). The metadata value
+  `TemporalNoiseReductionBand0Strength` reads 255 with blending on and off.
+  `docs/reference/least-processed-frames.md` records the facts behind these three rules.
 
 ## 9. Background reading (only when needed)
 
