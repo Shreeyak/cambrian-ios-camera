@@ -2,6 +2,8 @@
 
 This file orients a fresh Claude Code session working in this repo.
 
+Camera facts and settings suggestions for the iPad A16: read `/Users/shrek/work/cambrian/Barreleye-Recorder/docs/camera-book/README.md` (on the Mac) before choosing or changing camera settings.
+
 ## 1. What this repo is
 
 Home of **CameraKit** (a Swift package for iOS camera access) and
