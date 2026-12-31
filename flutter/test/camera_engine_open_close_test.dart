@@ -168,5 +168,10 @@ void main() {
       when(api.currentProcessingParameters()).thenAnswer((_) async => p);
       expect(await engine.currentProcessingParameters(), same(p));
     });
+
+    test('isGlobalToneMappingOn returns what the camera reports', () async {
+      when(api.isGlobalToneMappingOn()).thenAnswer((_) async => true);
+      expect(await engine.isGlobalToneMappingOn(), isTrue);
+    });
   });
 }

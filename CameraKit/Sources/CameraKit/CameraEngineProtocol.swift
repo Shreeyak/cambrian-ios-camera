@@ -23,6 +23,7 @@ public protocol CameraEngineProtocol: Actor {
     func currentStateSnapshot() -> SessionState
     func currentSettingsSnapshot() -> CameraSettings?
     func currentProcessingParametersSnapshot() -> ProcessingParameters?
+    func isGlobalToneMappingOn() async -> Bool
 
     // MARK: Streams
     func stateStream() -> AsyncStream<SessionState>

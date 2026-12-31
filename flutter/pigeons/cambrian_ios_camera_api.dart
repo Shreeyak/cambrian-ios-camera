@@ -356,6 +356,8 @@ abstract class CameraEngineHostApi {
   CameraSettings? currentSettings();
   @async
   ProcessingParameters? currentProcessingParameters();
+  @async
+  bool isGlobalToneMappingOn();
 
   // Control
   @async

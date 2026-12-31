@@ -143,6 +143,63 @@ struct SettingsRefusalTests {
     }
 }
 
+/// What the engine reports about global tone mapping, on a stand-in camera.
+///
+/// The fake cannot go through a change of format, so these call the check that follows one.
+@Suite("GlobalToneMappingTests")
+struct GlobalToneMappingTests {
+
+    private static let size = Size(width: 1280, height: 960)
+
+    private func engine(with camera: FakeCaptureDeviceProviding) async throws -> CameraEngine {
+        let engine = CameraEngine(initialPhase: .active)
+        try await engine._installPipelineForTest(captureSize: Self.size, camera: camera)
+        return engine
+    }
+
+    @Test("isGlobalToneMappingOn reads the camera", arguments: [true, false])
+    func readsTheCamera(toneMapping: Bool) async throws {
+        let camera = FakeCaptureDeviceProviding()
+        camera.isGlobalToneMappingEnabled = toneMapping
+        let engine = try await engine(with: camera)
+        #expect(await engine.isGlobalToneMappingOn() == toneMapping)
+    }
+
+    @Test("isGlobalToneMappingOn is false without a camera")
+    func offWithoutACamera() async {
+        #expect(await CameraEngine(initialPhase: .background).isGlobalToneMappingOn() == false)
+    }
+
+    @Test("a camera that did not take it is warned about, without a fatal error")
+    func warnsWhenOff() async throws {
+        let camera = FakeCaptureDeviceProviding()
+        camera.isGlobalToneMappingEnabled = false
+        let engine = try await engine(with: camera)
+        var errors = await engine.errorStream().makeAsyncIterator()
+
+        await engine.checkGlobalToneMapping(of: camera)
+
+        let error = try #require(await errors.next())
+        #expect(error.code == .configurationFailed)
+        #expect(!error.isFatal)
+        #expect(error.message.contains("Global tone mapping"))
+    }
+
+    @Test("the published configuration says what was read", arguments: [true, false])
+    func configurationReportsIt(toneMapping: Bool) async throws {
+        let camera = FakeCaptureDeviceProviding()
+        camera.isGlobalToneMappingEnabled = toneMapping
+        let engine = try await engine(with: camera)
+        var configurations = await engine.streamConfigurationStream().makeAsyncIterator()
+
+        await engine.checkGlobalToneMapping(of: camera)
+        try await engine.setCropRegion(Rect(x: 0, y: 0, width: 640, height: 480))
+
+        let configuration = try #require(await configurations.next())
+        #expect(configuration.isGlobalToneMappingEnabled == toneMapping)
+    }
+}
+
 /// Changes of format on the real camera while a manual exposure is in force.
 ///
 /// The faster 1080p format takes less ISO than the 30 fps one. The first two tests end the whole
@@ -257,6 +314,7 @@ struct FormatLimitsDeviceTests {
         #expect(await Self.within(seconds: 5) { camera.exposureMode == .custom && abs(camera.iso - 200) < 5 })
         #expect(abs(camera.exposureDuration.seconds - 0.005) < 0.0002)
         #expect(await Self.deliversFrames(engine))
+        #expect(camera.isGlobalToneMappingEnabled)
         try await Self.closeInAuto(engine)
     }
 

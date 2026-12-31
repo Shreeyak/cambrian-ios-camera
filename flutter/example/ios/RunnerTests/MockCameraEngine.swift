@@ -60,6 +60,8 @@ actor MockCameraEngine: CameraEngineProtocol {
     func currentStateSnapshot() -> SessionState { currentStateValue }
     func currentSettingsSnapshot() -> CameraSettings? { nil }
     func currentProcessingParametersSnapshot() -> ProcessingParameters? { nil }
+    var globalToneMappingOn = true
+    func isGlobalToneMappingOn() async -> Bool { globalToneMappingOn }
     func stateStream() -> AsyncStream<SessionState> { AsyncStream { _ in } }
     func errorStream() -> AsyncStream<CameraError> { AsyncStream { _ in } }
     func streamConfigurationStream() -> AsyncStream<StreamConfiguration> { AsyncStream { _ in } }
