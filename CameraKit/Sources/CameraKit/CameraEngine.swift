@@ -2101,12 +2101,13 @@ public actor CameraEngine {
             refusal = reason
             await bringBack(earlier)
         }
+        let refused = refusal?.rawValue ?? "no"
         CameraKitLog.notice(
             .engine,
             "[wb] calibrate done region=(\(region.x), \(region.y), \(region.width)) "
                 + "of \(pipeline.outputSize.width)x\(pipeline.outputSize.height) "
                 + "gains=(\(found.gains.red), \(found.gains.green), \(found.gains.blue)) changes=\(search.changes) "
-                + "upTo=\(lastStep.rawValue) refusal=\(refusal?.rawValue ?? "none")")
+                + "upTo=\(lastStep.rawValue) refused=\(refused)")
         return CalibrationResult(
             before: first.spot, after: found.spot, converged: refusal == nil && found.isNeutral,
             iterations: search.changes,
