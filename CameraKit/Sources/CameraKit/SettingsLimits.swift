@@ -108,7 +108,33 @@ extension SettingsLimits {
     }
 }
 
+extension AVCaptureDevice {
+    /// The formats that CameraKit opens: full-range 420f, in the camera's order.
+    var fullRangeFormats: [AVCaptureDevice.Format] {
+        formats.filter {
+            CMFormatDescriptionGetMediaSubType($0.formatDescription)
+                == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+        }
+    }
+
+    /// How long a frame lasts at the rate the camera is locked to, or zero while that is not known.
+    var frameDuration: Duration {
+        activeVideoMaxFrameDuration.isNumeric ? .seconds(activeVideoMaxFrameDuration.seconds) : .zero
+    }
+}
+
 extension AVCaptureDevice.Format {
+    /// What the choice of a format depends on.
+    var captureFormat: CaptureFormat {
+        let dimensions = CMVideoFormatDescriptionGetDimensions(formatDescription)
+        return CaptureFormat(
+            size: Size(width: Int(dimensions.width), height: Int(dimensions.height)),
+            frameRates: videoSupportedFrameRateRanges.map {
+                Int($0.minFrameRate.rounded(.down))...Int($0.maxFrameRate.rounded(.down))
+            },
+            isBinned: isVideoBinned, isHDRCapable: isVideoHDRSupported)
+    }
+
     /// Shortest and longest exposure time in nanoseconds, each rounded down.
     var exposureDurationRangeNs: ClosedRange<Int64> {
         // Guard non-finite CMTimes: a non-materialized format (seen under

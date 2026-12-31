@@ -17,6 +17,8 @@ public protocol CaptureDeviceProviding: AnyObject, Sendable {
     /// Defaulted to `[]` in an extension so format-less test fakes need not model it;
     /// `LiveCaptureDevice` supplies the real data.
     var supportedFrameRates: [FrameRateRange] { get async }
+    /// Whether the active format is a binned one (`AVCaptureDevice.Format.isVideoBinned`).
+    var isActiveFormatBinned: Bool { get async }
     /// Test-only: the live `activeVideoMin/MaxFrameDuration` in seconds.
     ///
     /// Reads the real values set on the hardware so a device test can confirm the
@@ -45,6 +47,11 @@ public protocol CaptureDeviceProviding: AnyObject, Sendable {
     func setContinuousAutoExposure() async throws
 
     func setFocusModeLocked(lensPosition: Float) async throws
+    /// Locks focus at a lens position.
+    ///
+    /// - Parameter waitsForLens: `true` returns once the lens is there. `false` returns at once, for a camera that
+    ///   delivers no frames: it confirms a position only with a frame.
+    func setFocusModeLocked(lensPosition: Float, waitsForLens: Bool) async throws
     func setContinuousAutoFocus() async throws
 
     func setWhiteBalanceModeLocked(gains: WhiteBalanceGains) async throws
@@ -56,7 +63,7 @@ public protocol CaptureDeviceProviding: AnyObject, Sendable {
     ///
     /// Wraps `AVCaptureDevice.setWhiteBalanceModeLocked(whiteBalanceTemperatureAndTintValues:handler:)`
     /// (iOS 26.0+) and bridges its `handler` to async/await with the deadline
-    /// `whiteBalanceApplyDeadline(frameDuration:)`. AVF fires the handler within
+    /// `CameraWait.whiteBalance(frame:)`. AVF fires the handler within
     /// 1–3 frames in steady state; a longer deadline blocks the calibration flow
     /// unnecessarily on a genuine miss. Returns the buffer timestamp AVF reports as the first frame
     /// carrying the preset gains (`CMTime.invalid` if the deadline fired —
@@ -68,8 +75,10 @@ public protocol CaptureDeviceProviding: AnyObject, Sendable {
     /// that it reads only frames with the gains that it set.
     func setWhiteBalanceModeLockedToGainsAwaitingApply(_ gains: WhiteBalanceGains) async -> CMTime
 
-    /// Awaits `isAdjustingExposure == false` via KVO. Returns immediately if
-    /// already settled; times out after 2 s. Mirrors `awaitWBSettled`.
+    /// Awaits `isAdjustingExposure == false` via KVO.
+    ///
+    /// Returns immediately if already settled; times out after `CameraWait.settling(frame:)`. Mirrors
+    /// `awaitWBSettled`.
     func awaitAESettled() async
 
     /// Current WB gains applied by the device (continuous AWB or a prior manual lock).
@@ -82,7 +91,9 @@ public protocol CaptureDeviceProviding: AnyObject, Sendable {
     /// regardless of WB mode. Apply via `setWhiteBalanceModeLocked(gains:)`.
     var grayWorldDeviceWBGains: WhiteBalanceGains { get async }
 
-    /// Awaits AWB convergence. Returns immediately if already settled; times out after 2 s.
+    /// Awaits AWB convergence.
+    ///
+    /// Returns immediately if already settled; times out after `CameraWait.settling(frame:)`.
     func awaitWBSettled() async
 
     func setZoomFactor(_ factor: Double) async throws
@@ -132,6 +143,16 @@ extension CaptureDeviceProviding {
     /// `LiveCaptureDevice` overrides this with the real per-resolution ranges.
     public var supportedFrameRates: [FrameRateRange] {
         get async { [] }
+    }
+
+    /// Default: not binned, for format-less fakes.
+    public var isActiveFormatBinned: Bool {
+        get async { false }
+    }
+
+    /// Default: the setter without the choice, for fakes without a lens.
+    public func setFocusModeLocked(lensPosition: Float, waitsForLens: Bool) async throws {
+        try await setFocusModeLocked(lensPosition: lensPosition)
     }
 
     /// Default: `(0, 0)` for format-less fakes; `LiveCaptureDevice` reads the
@@ -235,56 +256,16 @@ final actor LiveCaptureDevice: CaptureDeviceProviding {
         // smaller formats (352×288, 480×360) are not user-meaningful for
         // this app. Contradicts G-17 / architecture/03-camera-session.md
         // §Enumeration which accepts VideoRange.
-        var seen: Set<Size> = []
-        var unique: [Size] = []
-        for format in avDevice.formats {
-            let desc = format.formatDescription
-            let pixelFormat = CMFormatDescriptionGetMediaSubType(desc)
-            guard pixelFormat == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange else { continue }
-            let dims = CMVideoFormatDescriptionGetDimensions(desc)
-            let w = Int(dims.width)
-            let h = Int(dims.height)
-            guard w >= 640 && h >= 480 else { continue }
-            let size = Size(width: w, height: h)
-            if seen.insert(size).inserted {
-                unique.append(size)
-            }
-        }
-        return unique.sorted { ($0.width * $0.height) > ($1.width * $1.height) }
+        CaptureFormatChoice.sizes(of: avDevice.fullRangeFormats.map(\.captureFormat))
     }
 
     var supportedFrameRates: [FrameRateRange] {
-        // One entry per (size, frame-rate range) across the 420f formats (≥640×480,
-        // matching `supportedSizes`), de-duplicated. A size can appear more than once
-        // — e.g. a full-FOV 1–60 range and a binned 2–240 slow-mo range at the same
-        // dimensions. Sorted by area desc, then maxFps desc, for stable presentation.
-        var seen: Set<FrameRateRange> = []
-        var result: [FrameRateRange] = []
-        for format in avDevice.formats {
-            let desc = format.formatDescription
-            guard
-                CMFormatDescriptionGetMediaSubType(desc)
-                    == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
-            else { continue }
-            let dims = CMVideoFormatDescriptionGetDimensions(desc)
-            let w = Int(dims.width)
-            let h = Int(dims.height)
-            guard w >= 640, h >= 480 else { continue }
-            let size = Size(width: w, height: h)
-            for range in format.videoSupportedFrameRateRanges {
-                let entry = FrameRateRange(
-                    size: size,
-                    minFps: Int(range.minFrameRate.rounded(.down)),
-                    maxFps: Int(range.maxFrameRate.rounded(.down)))
-                if seen.insert(entry).inserted { result.append(entry) }
-            }
-        }
-        return result.sorted {
-            let lArea = $0.size.width * $0.size.height
-            let rArea = $1.size.width * $1.size.height
-            return lArea != rArea ? lArea > rArea : $0.maxFps > $1.maxFps
-        }
+        // Matches `supportedSizes`. A size can appear more than once — e.g. a full-FOV
+        // 1–60 range and a binned 2–240 slow-mo range at the same dimensions.
+        CaptureFormatChoice.frameRateRanges(of: avDevice.fullRangeFormats.map(\.captureFormat))
     }
+
+    var isActiveFormatBinned: Bool { avDevice.activeFormat.isVideoBinned }
 
     /// Internal debug helper — enumerates every `AVCaptureDevice.Format`.
     ///
@@ -358,17 +339,25 @@ final actor LiveCaptureDevice: CaptureDeviceProviding {
     /// Locks focus and awaits the lens settling at `lensPosition`.
     ///
     /// The AVF completion handler fires when the lens reaches the position
-    /// (~1 s timeout fallback); the `async` return is the "focus settled"
-    /// signal to callers — awaiting this call resolves only once the lens
-    /// has physically settled.
+    /// (`CameraWait.focus(frame:)` as timeout fallback); the `async` return is the
+    /// "focus settled" signal to callers — awaiting this call resolves only once
+    /// the lens has physically settled.
     func setFocusModeLocked(lensPosition: Float) async throws {
+        try await setFocusModeLocked(lensPosition: lensPosition, waitsForLens: true)
+    }
+
+    func setFocusModeLocked(lensPosition: Float, waitsForLens: Bool) async throws {
         // Raises for a position outside 0...1, and on a camera whose lens cannot be set.
         guard avDevice.isLockingFocusWithCustomLensPositionSupported, (0...1).contains(lensPosition) else {
             throw EngineError.settingsConflict(
                 reason: "The camera does not take lens position \(lensPosition) (allowed: 0 to 1, "
                     + "on a camera with a movable lens).")
         }
-        _ = await focusApplyAwait(avDevice: avDevice, lensPosition: lensPosition)
+        if waitsForLens {
+            _ = await focusApplyAwait(avDevice: avDevice, lensPosition: lensPosition)
+        } else {
+            avDevice.setFocusModeLocked(lensPosition: lensPosition, completionHandler: nil)
+        }
     }
 
     func setContinuousAutoFocus() throws {
@@ -488,9 +477,9 @@ final actor LiveCaptureDevice: CaptureDeviceProviding {
 
     /// Awaits `isAdjustingWhiteBalance == false` via KVO.
     ///
-    /// Returns immediately if already settled. Times out after 2 s (defensive — a
-    /// rarely-stalled AWB shouldn't hang calibration). Source: WWDC 2014 §508
-    /// manual-controls flow.
+    /// Returns immediately if already settled. Times out after
+    /// `CameraWait.settling(frame:)` (defensive — a rarely-stalled AWB shouldn't
+    /// hang calibration). Source: WWDC 2014 §508 manual-controls flow.
     func awaitWBSettled() async {
         await wbSettledWait(avDevice: avDevice)
     }
@@ -498,29 +487,27 @@ final actor LiveCaptureDevice: CaptureDeviceProviding {
 
 // MARK: - KVO convergence helper (nonisolated free function)
 
-/// Awaits `AVCaptureDevice.isAdjustingWhiteBalance == false` via KVO, with a 2s timeout.
+/// Discriminator for `wbApplyAwait`, which bridges the handler of two AVF entry points.
 ///
-/// Uses `ManagedAtomic<Bool>` CAS to guarantee exactly-once continuation resume
-/// across the KVO and deadline branches (ADR-30). `withTaskGroup`
-/// is explicitly NOT used: a child task suspended on an unresumed
-/// `withCheckedContinuation` cannot respond to cancellation, causing the group to
-/// hang indefinitely when AWB stalls.
-/// Discriminator for `wbApplyAwait` — same handler-bridging shape, two AVF
-/// entry points (preset vs gains). The preset case carries a string label
-/// that's surfaced in the deadline-miss error log so field traces identify
-/// which apply call missed.
+/// They take a preset or gains. The preset case carries a string label that's surfaced in the
+/// deadline-miss error log, so field traces identify which apply call missed.
 private enum WBApplyKind {
     case preset(AVCaptureDevice.WhiteBalanceTemperatureAndTintValues, label: String)
     case gains(AVCaptureDevice.WhiteBalanceGains)
 }
 
-/// How long `wbApplyAwait` waits for the camera to confirm a white balance: four frames, and at least 400 ms.
+/// The completion handler for a setting: hands the time of the confirming frame to `resumeOnce`.
 ///
-/// The camera confirms with the first frame that has the new gains, 1–3 frames later. At 5 frames per second that is
-/// up to 600 ms.
-func whiteBalanceApplyDeadline(frameDuration: CMTime) -> Duration {
-    guard frameDuration.isNumeric else { return .milliseconds(400) }
-    return .seconds(max(0.4, 4 * frameDuration.seconds))
+/// A handler that comes after the deadline is logged with its delay. With the line of the missed deadline that tells
+/// a camera that confirms late from one that never does.
+private func confirmation(
+    of setting: String, _ value: String, _ resumeOnce: @escaping @Sendable (CMTime) -> Bool
+) -> @Sendable (CMTime) -> Void {
+    let start = ContinuousClock.now
+    return { time in
+        guard !resumeOnce(time) else { return }
+        CameraKitLog.notice(.engine, "\(setting) handler came late, after \(ContinuousClock.now - start) (\(value))")
+    }
 }
 
 /// Locks WB via the requested AVF API and resumes when AVF reports the first
@@ -553,23 +540,21 @@ private func wbApplyAwait(
             return won
         }
 
-        switch kind {
-        case .preset(let avPreset, _):
-            dev.setWhiteBalanceModeLocked(
-                whiteBalanceTemperatureAndTintValues: avPreset,
-                handler: { t in _ = resumeOnce(t) })
-        case .gains(let avGains):
-            dev.setWhiteBalanceModeLocked(
-                with: avGains,
-                completionHandler: { t in _ = resumeOnce(t) })
-        }
-
         let kindLabel: String =
             switch kind {
             case .preset(_, let label): "preset=\(label)"
             case .gains(let g): "gains=(\(g.redGain), \(g.greenGain), \(g.blueGain))"
             }
-        let deadline = whiteBalanceApplyDeadline(frameDuration: dev.activeVideoMaxFrameDuration)
+        let confirm = confirmation(of: "wb-apply", kindLabel, resumeOnce)
+        switch kind {
+        case .preset(let avPreset, _):
+            dev.setWhiteBalanceModeLocked(
+                whiteBalanceTemperatureAndTintValues: avPreset, handler: confirm)
+        case .gains(let avGains):
+            dev.setWhiteBalanceModeLocked(with: avGains, completionHandler: confirm)
+        }
+
+        let deadline = CameraWait.whiteBalance(frame: dev.frameDuration)
         Task {
             try? await Task.sleep(for: deadline)
             if resumeOnce(.invalid) {
@@ -584,12 +569,12 @@ private func wbApplyAwait(
 /// Locks focus at `lensPosition` and resumes when AVF reports the lens has
 /// reached the requested position.
 ///
-/// Returns the AVF-supplied buffer timestamp, or `CMTime.invalid` if the 1 s
-/// deadline fired (logged at error level so field traces surface the miss
-/// frequency). CAS-races the completion handler against the deadline so a
-/// missed callback can't hang the caller. Mirrors `wbApplyAwait` (ADR-30 —
-/// `withTaskGroup` over an unresumed continuation is forbidden). Focus racks
-/// mechanically, so the deadline is longer than WB's at 30 fps (1 s vs 400 ms).
+/// Returns the AVF-supplied buffer timestamp, or `CMTime.invalid` if the
+/// deadline `CameraWait.focus(frame:)` fired (logged at error level so field
+/// traces surface the miss frequency). CAS-races the completion handler against
+/// the deadline so a missed callback can't hang the caller. Mirrors
+/// `wbApplyAwait` (ADR-30 — `withTaskGroup` over an unresumed continuation is
+/// forbidden).
 private func focusApplyAwait(
     avDevice: AVCaptureDevice,
     lensPosition: Float
@@ -609,20 +594,21 @@ private func focusApplyAwait(
 
         dev.setFocusModeLocked(
             lensPosition: lensPosition,
-            completionHandler: { t in _ = resumeOnce(t) })
+            completionHandler: confirmation(of: "focus-apply", "lensPosition=\(lensPosition)", resumeOnce))
 
+        let deadline = CameraWait.focus(frame: dev.frameDuration)
         Task {
-            try? await Task.sleep(for: .milliseconds(1000))
+            try? await Task.sleep(for: deadline)
             if resumeOnce(.invalid) {
                 CameraKitLog.error(
                     .engine,
-                    "focus-apply handler missed 1s deadline (lensPosition=\(lensPosition))")
+                    "focus-apply handler missed its deadline of \(deadline) (lensPosition=\(lensPosition))")
             }
         }
     }
 }
 
-/// Awaits `AVCaptureDevice.isAdjustingExposure == false` via KVO, with a 2 s timeout.
+/// Awaits `AVCaptureDevice.isAdjustingExposure == false` via KVO, for `CameraWait.settling(frame:)` at most.
 ///
 /// Mirrors `wbSettledWait` exactly — same CAS+deadline structure.
 private func aeSettledWait(avDevice: AVCaptureDevice) async {
@@ -665,13 +651,21 @@ private func aeSettledWait(avDevice: AVCaptureDevice) async {
             return
         }
 
+        let deadline = CameraWait.settling(frame: dev.frameDuration)
         Task {
-            try? await Task.sleep(for: .seconds(2))
+            try? await Task.sleep(for: deadline)
             resumeOnce()
         }
     }
 }
 
+/// Awaits `AVCaptureDevice.isAdjustingWhiteBalance == false` via KVO, for `CameraWait.settling(frame:)` at most.
+///
+/// Uses `ManagedAtomic<Bool>` CAS to guarantee exactly-once continuation resume
+/// across the KVO and deadline branches (ADR-30). `withTaskGroup`
+/// is explicitly NOT used: a child task suspended on an unresumed
+/// `withCheckedContinuation` cannot respond to cancellation, causing the group to
+/// hang indefinitely when AWB stalls.
 private func wbSettledWait(avDevice: AVCaptureDevice) async {
     if !avDevice.isAdjustingWhiteBalance { return }
 
@@ -718,9 +712,10 @@ private func wbSettledWait(avDevice: AVCaptureDevice) async {
             return
         }
 
-        // Deadline branch: resumes after 2 s if AWB hasn't settled yet.
+        // Deadline branch: resumes if AWB hasn't settled by then.
+        let deadline = CameraWait.settling(frame: dev.frameDuration)
         Task {
-            try? await Task.sleep(for: .seconds(2))
+            try? await Task.sleep(for: deadline)
             resumeOnce()
         }
     }

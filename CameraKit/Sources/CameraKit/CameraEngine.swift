@@ -91,7 +91,7 @@ public actor CameraEngine {
     /// running — `updateSettings()` (when WB fields are present) and
     /// `setResolution()` throw `.calibrationInProgress`. `close()` and the
     /// `.interrupted` `SessionState` route call `cancel()` here.
-    private var calibrationTask: Task<CalibrationResult, Error>?
+    private var calibrationTask: (any CalibrationTask)?
     /// True while `restoreWhiteBalance(_:)` runs, which waits for the camera to apply the gains.
     private var isRestoringWhiteBalance = false
     /// True while a calibration or a restore writes the white balance, so that no other call may.
@@ -100,10 +100,6 @@ public actor CameraEngine {
     ///
     /// The factors alone do not tell: a sample with three equal channels gives exactly 1.
     private var isWhiteBalanceCalibrated = false
-    /// Diagnostics from the most recent `calibrateBlack()` — the calibration
-    /// task shares the `calibrationTask` exclusivity guard (typed `CalibrationResult`),
-    /// so the black-point debug payload is stashed here and returned by the caller.
-    private var lastBlackPointDebug: BlackPointDebug?
     private nonisolated let frameResultContinuationBox =
         Mutex<AsyncStream<FrameResult>.Continuation?>(nil)
     private let cachedFrameResultStream = Mailbox<AsyncStream<FrameResult>>()
@@ -135,7 +131,7 @@ public actor CameraEngine {
     var recoveryReopenFailuresForTest = 0
 
     // Test-only override for the first-frame deadline (seconds); `nil` = the
-    // `Constants.firstFrameTimeoutSeconds` default. Set to a tiny value to force
+    // `CameraWait.firstFrame(frame:)` default. Set to a tiny value to force
     // the timeout path deterministically. See `_setFirstFrameTimeoutForTest`.
     var firstFrameTimeoutOverride: Double?
 
@@ -183,9 +179,7 @@ public actor CameraEngine {
     // internal (not private) so `CameraEngine+TestSupport.swift` can reach it.
     let clock: any CameraKitClock
     private var aeMonitorTask: Task<Void, Never>?
-    private var fpsWindowStartMs: UInt64 = 0
-    private var fpsFrameCount: Int = 0
-    private var fpsLowStreak: Int = 0
+    private var frameRateMonitor = FrameRateMonitor()
 
     // ADR-09: GPU submission gate. Shared by reference with MetalPipeline.
     // Reads: delivery queue (.acquiring load). Writes: engine actor (.sequentiallyConsistent store).
@@ -429,6 +423,7 @@ public actor CameraEngine {
                 targetFps: configuration.targetFps ?? Constants.frameRateTargetFPS,
                 orientationAngleDeg: configuration.captureOrientationAngleDeg,
                 photoQualityPrioritization: configuration.photoQualityPrioritization,
+                binning: configuration.binning,
                 checkSettings: { limits in
                     if let settingsToCome { try limits.check(SettingsCoupling.coupled(settingsToCome)) }
                 })
@@ -617,6 +612,7 @@ public actor CameraEngine {
         // 11. Build and return SessionCapabilities.
         let supportedSizes = await device.supportedSizes
         let supportedFrameRates = await device.supportedFrameRates
+        let isActiveFormatBinned = await device.isActiveFormatBinned
         // P2a — the REAL crop rect, derived from the pipeline's outputSize +
         // cropOrigin: full-frame Rect(0,0,captureW,captureH) when uncropped.
         let activeCropRegion = Self.activeCropRect(for: pipeline)
@@ -642,12 +638,14 @@ public actor CameraEngine {
         // throw so the caller detects a dead session at the call site rather than
         // seeing a frozen preview. Normal first-frame latency is ~100–200 ms.
         if currentPhase == .active && !fromRecovery {
-            let timeoutS = firstFrameTimeoutOverride ?? Constants.firstFrameTimeoutSeconds
-            let delivered = await awaitFirstFrame(timeout: .seconds(timeoutS))
+            let timeout =
+                firstFrameTimeoutOverride.map { Duration.seconds($0) }
+                ?? CameraWait.firstFrame(frame: lockedFrameDuration)
+            let delivered = await awaitFirstFrame(timeout: timeout)
             if !delivered {
                 CameraKitLog.error(
                     .engine,
-                    "open: no frame within \(timeoutS)s — tearing down and throwing "
+                    "open: no frame within \(timeout) — tearing down and throwing "
                         + "sessionLifecycleTimeout")
                 await close()
                 throw EngineError.sessionLifecycleTimeout
@@ -668,7 +666,8 @@ public actor CameraEngine {
             focusRange: 0.0...1.0,
             zoomRange: zoomMin...zoomMax,
             evCompensationRange: evMin...evMax,
-            trackerResolution: pipeline.resolvedTrackerSize
+            trackerResolution: pipeline.resolvedTrackerSize,
+            isActiveFormatBinned: isActiveFormatBinned
         )
     }
 
@@ -708,9 +707,7 @@ public actor CameraEngine {
         snapshotForwardTask = nil
         if preserveConsumers { keepLockedWhiteBalanceGains() }
         deviceReportMailbox.store(nil)
-        fpsWindowStartMs = 0
-        fpsFrameCount = 0
-        fpsLowStreak = 0
+        frameRateMonitor = FrameRateMonitor()
         // A recovery teardown runs inside the coordinator's retry task: cancelling it here
         // would cut the settle delay short, and releasing it would end the retries.
         // A full close ends the recovery before its first suspension; the retry timers are
@@ -789,7 +786,7 @@ public actor CameraEngine {
         for ended in endedRecoveries { await ended.cancelPendingRetry() }
         // The reopen restores the remembered settings, so a cancelled calibration must
         // have put the previous white balance back into them first.
-        if preserveConsumers { _ = await calibrationTask?.result }
+        if preserveConsumers { await calibrationTask?.finish() }
         // A restart does not publish `.closed` (recovery publishes `.recovering`,
         // the reopen publishes `.streaming`); only a full close publishes `.closed`,
         // unless an overlapping close already has.
@@ -958,6 +955,12 @@ public actor CameraEngine {
             diagnosticsJSON: diagnostics)
         frameResultContinuationBox.withLock { $0?.yield(r) }
     }
+
+    /// The frame rate the camera is locked to.
+    private var lockedFps: Int { cameraSession?.lockedFps ?? Constants.frameRateTargetFPS }
+
+    /// How long a frame lasts at that rate, for the limits in `CameraWait`.
+    private var lockedFrameDuration: Duration { CameraWait.frame(fps: lockedFps) }
 
     /// Wait up to `timeout` for the first delivered frame after the session starts.
     ///
@@ -1855,7 +1858,7 @@ public actor CameraEngine {
         return await device.grayWorldDeviceWBGains
     }
 
-    /// Awaits AE/AWB convergence after a mode switch (KVO-backed, 2s timeout).
+    /// Awaits AE/AWB convergence after a mode switch (KVO-backed, for `CameraWait.settling(frame:)` at most).
     ///
     /// Phase-2 §2b: demoted to `internal`.
     func awaitWBSettled() async {
@@ -1893,7 +1896,7 @@ public actor CameraEngine {
     /// Locks the hardware gains, and returns the capture time of the first frame that has them.
     ///
     /// The time is not valid when the camera missed the deadline for confirming the gains
-    /// (`whiteBalanceApplyDeadline(frameDuration:)`). `gains` have to be within
+    /// (`CameraWait.whiteBalance(frame:)`). `gains` have to be within
     /// `[1.0, maxWhiteBalanceGain]`, because `CameraSession.applySettings` is not involved.
     private func lockGains(_ gains: WhiteBalanceGains) async throws -> CMTime {
         guard let device = cameraSession?.device else { throw EngineError.notOpen }
@@ -1922,15 +1925,14 @@ public actor CameraEngine {
         try await naturalTap(from: (pipeline.latestNaturalTap?.timestampNs ?? 0) + 1, of: pipeline)
     }
 
-    /// Waits up to 1 s, or three frames if that is longer, for a natural frame captured at `timestampNs` or later.
+    /// Waits up to `CameraWait.nextFrame(frame:)` for a natural frame captured at `timestampNs` or later.
     ///
     /// - Throws: `MetalError.noFrameAvailable` when none arrives, so that a calibration
     ///   never falls back to an older frame.
     private func naturalTap(
         from timestampNs: Int64, of pipeline: MetalPipeline
     ) async throws -> MetalPipeline.NaturalTap {
-        let fps = max(1, cameraSession?.lockedFps ?? Constants.frameRateTargetFPS)
-        let deadline = ContinuousClock.now + .seconds(max(1, 3 / Double(fps)))
+        let deadline = ContinuousClock.now + CameraWait.nextFrame(frame: lockedFrameDuration)
         while true {
             if let tap = pipeline.latestNaturalTap, tap.timestampNs >= timestampNs { return tap }
             guard ContinuousClock.now < deadline else { throw MetalError.noFrameAvailable }
@@ -2310,16 +2312,14 @@ public actor CameraEngine {
     /// — so a sliver of dark pixels on an otherwise bright surface can't drive the
     /// black point. On failure the existing black point is left untouched.
     /// Throws `MetalError.noFrameAvailable` when the camera delivers no new frame within 1 s
-    /// or three frames, whichever is longer.
+    /// or four frames, whichever is longer.
     /// Same exclusive + abort-on-lifecycle contract as `calibrateWhite()`.
     ///
     /// Toggle the calibrated black point on/off without recalibrating via
     /// `enableBlackPoint()` / `disableBlackPoint()`; `clearBlackPoint()` discards it.
     public func calibrateBlack() async throws -> BlackPointDebug {
         if isWhiteBalanceBusy { throw EngineError.calibrationInProgress }
-        // The task returns `CalibrationResult` to share `calibrationTask`'s type;
-        // the real payload (BlackPointDebug) is stashed in `lastBlackPointDebug`.
-        let task = Task<CalibrationResult, Error> { [self] in
+        let task = Task<BlackPointDebug, Error> { [self] in
             guard let pipeline = metalPipeline else { throw EngineError.notOpen }
             // opt C: arm the natural tap for the readback, then await a fresh natural.
             pipeline.naturalTapArmed.store(true, ordering: .releasing)
@@ -2334,7 +2334,6 @@ public actor CameraEngine {
             let debug = CalibrationCompute.blackPointDebug(
                 pixels: rb.pixels, width: rb.width, height: rb.height,
                 patch: Constants.centerPatchSizePx)
-            lastBlackPointDebug = debug
             let keptFraction =
                 debug.totalCount > 0 ? Double(debug.keptCount) / Double(debug.totalCount) : 0
             CameraKitLog.notice(
@@ -2362,15 +2361,11 @@ public actor CameraEngine {
             next.blackPointB = debug.b.offsetLinear
             next.blackPointEnabled = true
             await setProcessingParams(next)
-            return CalibrationResult(
-                before: RgbSample(r: 0, g: 0, b: 0), after: RgbSample(r: 0, g: 0, b: 0),
-                converged: true, iterations: 1)
+            return debug
         }
         calibrationTask = task
         defer { calibrationTask = nil }
-        _ = try await task.value
-        return lastBlackPointDebug
-            ?? CalibrationCompute.blackPointDebug(pixels: [], width: 0, height: 0, patch: 0)
+        return try await task.value
     }
 
     // MARK: - Normalization toggles (independent enable/disable, no resampling)
@@ -3107,6 +3102,7 @@ public actor CameraEngine {
         aeMonitorTask?.cancel()
         let clock = self.clock
         let tokenAtStart = sessionToken.load(ordering: .acquiring)
+        let longestMs = UInt64(CameraWait.exposureSearch(frame: lockedFrameDuration) / .milliseconds(1))
         aeMonitorTask = Task { [weak self] in
             var searchStartMs: UInt64?
             for await snap in device.snapshotStream() {
@@ -3124,15 +3120,13 @@ public actor CameraEngine {
                     }
                     searchStartMs = nil
                 }
-                if let start = searchStartMs,
-                    clock.nowMs() >= start + UInt64(Constants.aeConvergenceTimeoutMs)
-                {
+                if let start = searchStartMs, clock.nowMs() >= start + longestMs {
                     guard let self,
                         self.sessionToken.load(ordering: .acquiring) == tokenAtStart
                     else { return }
                     let err = CameraError(
                         code: .aeConvergenceTimeout,
-                        message: "AE searching > \(Constants.aeConvergenceTimeoutMs)ms",
+                        message: "AE searching > \(longestMs)ms",
                         isFatal: false
                     )
                     await self.publishErrorAsync(err)
@@ -3158,42 +3152,11 @@ public actor CameraEngine {
     }
 
     func noteFrameDelivered() async {
-        let now = clock.nowMs()
-        if fpsWindowStartMs == 0 {
-            fpsWindowStartMs = now
-            fpsFrameCount = 1
-            return
-        }
-        fpsFrameCount += 1
-        if fpsFrameCount >= Constants.fpsMeasurementWindowFrames {
-            let elapsedMs = max(1, now - fpsWindowStartMs)
-            let fps = Double(fpsFrameCount) * 1000.0 / Double(elapsedMs)
-            let expectedFps: Double
-            if currentSettings?.exposureMode == .manual,
-                let expNs = currentSettings?.exposureTimeNs, expNs > 0
-            {
-                expectedFps = min(1_000_000_000.0 / Double(expNs), Double(Constants.frameRateTargetFPS))
-            } else {
-                expectedFps = Double(Constants.frameRateTargetFPS)
-            }
-            let degradedThreshold = expectedFps * Constants.fpsDegradedFraction
-            if fps < degradedThreshold {
-                fpsLowStreak += 1
-                if fpsLowStreak >= Constants.fpsDegradedStreakCount {
-                    publishError(
-                        CameraError(
-                            code: .fpsDegraded,
-                            message: String(
-                                format: "%.1f fps over %d-frame window", fps, Constants.fpsMeasurementWindowFrames),
-                            isFatal: false
-                        ))
-                    fpsLowStreak = 0
-                }
-            } else {
-                fpsLowStreak = 0
-            }
-            fpsWindowStartMs = now
-            fpsFrameCount = 0
+        let expected = FrameRateMonitor.expectedRate(
+            fps: lockedFps,
+            exposureNs: currentSettings?.exposureMode == .manual ? currentSettings?.exposureTimeNs : nil)
+        if let shortfall = frameRateMonitor.takeFrame(atMs: clock.nowMs(), expected: expected) {
+            publishError(CameraError(code: .fpsDegraded, message: shortfall.message, isFatal: false))
         }
         await recovery?.noteHardwareSuccess()
     }
@@ -3283,4 +3246,15 @@ public actor CameraEngine {
         }
     }
 
+}
+
+/// A calibration or a measurement under way, whatever it returns.
+private protocol CalibrationTask: Sendable {
+    func cancel()
+    /// Returns once it has ended.
+    func finish() async
+}
+
+extension Task: CalibrationTask where Failure == any Error {
+    fileprivate func finish() async { _ = await result }
 }

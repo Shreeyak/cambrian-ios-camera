@@ -193,10 +193,10 @@ struct CalibrationSamplePointTests {
     @Test("the camera gets four frames to confirm new gains, and at least 400 ms")
     func applyDeadline() {
         for (fps, milliseconds) in [(60, 400), (30, 400), (10, 400), (5, 800), (1, 4000)] {
-            let deadline = whiteBalanceApplyDeadline(frameDuration: CMTime(value: 1, timescale: Int32(fps)))
+            let deadline = CameraWait.whiteBalance(frame: CameraWait.frame(fps: fps))
             #expect(abs(deadline / .milliseconds(1) - Double(milliseconds)) < 0.001, "\(fps) fps: \(deadline)")
         }
-        #expect(whiteBalanceApplyDeadline(frameDuration: .invalid) == .milliseconds(400))
+        #expect(CameraWait.whiteBalance(frame: .zero) == .milliseconds(400))
     }
 
     // MARK: With a simulated camera

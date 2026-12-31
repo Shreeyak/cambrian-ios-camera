@@ -38,12 +38,35 @@ public struct FrameRateRange: Sendable, Hashable {
     public let size: Size
     public let minFps: Int
     public let maxFps: Int
+    /// Whether the format with this range is a binned one.
+    ///
+    /// `OpenConfiguration.binning` selects between the entries of a size.
+    public let isBinned: Bool
 
-    public init(size: Size, minFps: Int, maxFps: Int) {
+    public init(size: Size, minFps: Int, maxFps: Int, isBinned: Bool = false) {
         self.size = size
         self.minFps = minFps
         self.maxFps = maxFps
+        self.isBinned = isBinned
     }
+}
+
+/// Which of the camera's formats to open at a size, by how they read the sensor.
+///
+/// A binned format joins neighbouring photosites of the sensor into one pixel. It is read
+/// out faster, so a moving picture is less slanted, and it shows less fine detail than an
+/// unbinned format of the same size. The ISO range, the exposure range and the largest
+/// photo can differ as well.
+public enum BinningPreference: String, Sendable, Hashable, CaseIterable {
+    /// The camera's first format with the size and the frame rate, whether it is binned or not.
+    ///
+    /// On the iPad (A16) that is an unbinned format up to 60 frames per second and a binned
+    /// one at 120 and 240.
+    case automatic
+    /// Only binned formats.
+    case binned
+    /// Only formats that are not binned.
+    case unbinned
 }
 
 /// Returned by CameraEngine.open(configuration:) per domain-revised/10-api-contract.md §SessionCapabilities.
@@ -52,7 +75,8 @@ public struct SessionCapabilities: Sendable, Hashable {
     /// Frame-rate ranges supported per resolution, live from the device's 420f formats.
     ///
     /// Includes slow-mo where offered. A caller reads this to pick a valid
-    /// `(captureResolution, targetFps)` before `open()`. See `FrameRateRange`.
+    /// `(captureResolution, targetFps, binning)` before `open()`. It lists every format,
+    /// whatever `OpenConfiguration.binning` was. See `FrameRateRange`.
     public let supportedFrameRates: [FrameRateRange]
     /// The frame rate the session is locked to (the resolved `OpenConfiguration.targetFps`).
     public let activeFrameRate: Int
@@ -102,6 +126,10 @@ public struct SessionCapabilities: Sendable, Hashable {
     /// `trackerHeight == primaryHeight`, this equals `activeCaptureResolution` and the tracker
     /// is produced by a 1:1 copy with no resampling.
     public let trackerResolution: Size
+    /// Whether the camera runs a binned format.
+    ///
+    /// With `BinningPreference.automatic` this is how to learn which kind was chosen.
+    public let isActiveFormatBinned: Bool
 
     public init(
         supportedSizes: [Size],
@@ -115,7 +143,8 @@ public struct SessionCapabilities: Sendable, Hashable {
         focusRange: ClosedRange<Double>,
         zoomRange: ClosedRange<Double>,
         evCompensationRange: ClosedRange<Float>,
-        trackerResolution: Size
+        trackerResolution: Size,
+        isActiveFormatBinned: Bool = false
     ) {
         self.supportedSizes = supportedSizes
         self.supportedFrameRates = supportedFrameRates
@@ -129,6 +158,7 @@ public struct SessionCapabilities: Sendable, Hashable {
         self.zoomRange = zoomRange
         self.evCompensationRange = evCompensationRange
         self.trackerResolution = trackerResolution
+        self.isActiveFormatBinned = isActiveFormatBinned
     }
 }
 
@@ -202,6 +232,15 @@ public struct OpenConfiguration: Sendable, Hashable {
     /// unaffected. See `PhotoQualityPrioritization`.
     public var photoQualityPrioritization: PhotoQualityPrioritization
 
+    /// Whether to open a binned format, an unbinned one, or the camera's first that fits.
+    ///
+    /// Stays in force until the camera is closed: `setResolution(size:)` and the reopen after
+    /// a fault choose by it too. `SessionCapabilities.supportedFrameRates` says which sizes and
+    /// frame rates each kind has. A combination that the camera does not have throws
+    /// `EngineError.settingsConflict`. Without a `captureResolution`, the largest 4:3 size of
+    /// the chosen kind is opened. Open-time only — change it by close + reopen.
+    public var binning: BinningPreference
+
     public init(
         cameraId: String? = nil,
         captureResolution: Size? = nil,
@@ -211,7 +250,8 @@ public struct OpenConfiguration: Sendable, Hashable {
         initialSettings: CameraSettings? = nil,
         trackerHeight: Int? = nil,
         captureOrientationAngleDeg: CGFloat = 0,  // 0 = landscape-right
-        photoQualityPrioritization: PhotoQualityPrioritization = .speed
+        photoQualityPrioritization: PhotoQualityPrioritization = .speed,
+        binning: BinningPreference = .automatic
     ) {
         self.cameraId = cameraId
         self.captureResolution = captureResolution
@@ -222,6 +262,7 @@ public struct OpenConfiguration: Sendable, Hashable {
         self.trackerHeight = trackerHeight
         self.captureOrientationAngleDeg = captureOrientationAngleDeg
         self.photoQualityPrioritization = photoQualityPrioritization
+        self.binning = binning
     }
 }
 

@@ -359,15 +359,13 @@ var currentSettings: CameraSettings?
 ⋮----
 private var currentProcessing: ProcessingParameters?
 ⋮----
-private var calibrationTask: Task<CalibrationResult, Error>?
+private var calibrationTask: (any CalibrationTask)?
 ⋮----
 private var isRestoringWhiteBalance = false
 ⋮----
 private var isWhiteBalanceBusy: Bool { calibrationTask != nil || isRestoringWhiteBalance }
 ⋮----
 private var isWhiteBalanceCalibrated = false
-⋮----
-private var lastBlackPointDebug: BlackPointDebug?
 private nonisolated let frameResultContinuationBox =
 ⋮----
 private let cachedFrameResultStream = Mailbox<AsyncStream<FrameResult>>()
@@ -411,9 +409,7 @@ var recovery: RecoveryCoordinator?
 ⋮----
 let clock: any CameraKitClock
 private var aeMonitorTask: Task<Void, Never>?
-private var fpsWindowStartMs: UInt64 = 0
-private var fpsFrameCount: Int = 0
-private var fpsLowStreak: Int = 0
+private var frameRateMonitor = FrameRateMonitor()
 ⋮----
 nonisolated let submissionGate: ManagedAtomic<Bool> = ManagedAtomic(true)
 ⋮----
@@ -479,6 +475,7 @@ let effectiveWB = currentSettings?.wbMode ?? .auto
 ⋮----
 let supportedSizes = await device.supportedSizes
 let supportedFrameRates = await device.supportedFrameRates
+let isActiveFormatBinned = await device.isActiveFormatBinned
 ⋮----
 let activeCropRegion = Self.activeCropRect(for: pipeline)
 let isoRange = await device.isoRange
@@ -490,8 +487,9 @@ let zoomMax = await device.maxAvailableVideoZoomFactor
 let evMin = await device.minExposureTargetBias
 let evMax = await device.maxExposureTargetBias
 ⋮----
-let timeoutS = firstFrameTimeoutOverride ?? Constants.firstFrameTimeoutSeconds
-let delivered = await awaitFirstFrame(timeout: .seconds(timeoutS))
+let timeout =
+⋮----
+let delivered = await awaitFirstFrame(timeout: timeout)
 ⋮----
 public func close() async {
 ⋮----
@@ -536,6 +534,10 @@ private func onFrameTick() async {
 let diagnostics = FrameDiagnostics.json(
 ⋮----
 let r = FrameResult(
+⋮----
+private var lockedFps: Int { cameraSession?.lockedFps ?? Constants.frameRateTargetFPS }
+⋮----
+private var lockedFrameDuration: Duration { CameraWait.frame(fps: lockedFps) }
 ⋮----
 private func awaitFirstFrame(timeout: Duration) async -> Bool {
 ⋮----
@@ -692,8 +694,7 @@ private func naturalTap(
 ⋮----
 private func nextNaturalTap(of pipeline: MetalPipeline) async throws -> MetalPipeline.NaturalTap {
 ⋮----
-let fps = max(1, cameraSession?.lockedFps ?? Constants.frameRateTargetFPS)
-let deadline = ContinuousClock.now + .seconds(max(1, 3 / Double(fps)))
+let deadline = ContinuousClock.now + CameraWait.nextFrame(frame: lockedFrameDuration)
 ⋮----
 func awaitAESettled() async {
 ⋮----
@@ -774,6 +775,8 @@ var settings = CameraSettings()
 private func applyWhiteBalanceProcessing(_ state: WhiteBalanceSnapshot) async {
 ⋮----
 public func calibrateBlack() async throws -> BlackPointDebug {
+⋮----
+let task = Task<BlackPointDebug, Error> { [self] in
 ⋮----
 let rb = try await pipeline.readbackNaturalCenterRegion(
 ⋮----
@@ -964,6 +967,7 @@ private func startAEMonitor(device: any CaptureDeviceProviding) {
 ⋮----
 let clock = self.clock
 let tokenAtStart = sessionToken.load(ordering: .acquiring)
+let longestMs = UInt64(CameraWait.exposureSearch(frame: lockedFrameDuration) / .milliseconds(1))
 ⋮----
 var searchStartMs: UInt64?
 ⋮----
@@ -981,13 +985,7 @@ let err = CameraError(code: .frameStall, message: msg, isFatal: false)
 func noteCaptureFailure(message: String) async {
 ⋮----
 func noteFrameDelivered() async {
-let now = clock.nowMs()
-⋮----
-let elapsedMs = max(1, now - fpsWindowStartMs)
-let fps = Double(fpsFrameCount) * 1000.0 / Double(elapsedMs)
-let expectedFps: Double
-⋮----
-let degradedThreshold = expectedFps * Constants.fpsDegradedFraction
+let expected = FrameRateMonitor.expectedRate(
 ⋮----
 func resetFromTerminal() async {
 ⋮----
@@ -996,6 +994,13 @@ private func onSessionEvent(_ event: CameraSession.SessionEvent, from session: C
 func onSessionEvent(_ event: CameraSession.SessionEvent) async {
 ⋮----
 let err = CameraError(code: .cameraAccessError, message: msg, isFatal: false)
+⋮----
+private protocol CalibrationTask: Sendable {
+func cancel()
+⋮----
+func finish() async
+⋮----
+fileprivate func finish() async { _ = await result }
 ```
 
 ## File: CameraKit/Sources/CameraKit/CameraEngineProtocol.swift
@@ -1197,9 +1202,13 @@ var onSessionEvent: (@Sendable (SessionEvent) -> Void)?
 ⋮----
 func _setDeviceForTest(_ device: any CaptureDeviceProviding) { self.device = device }
 ⋮----
+func _setLockedFpsForTest(_ fps: Int) { lockedFps = fps }
+⋮----
 private(set) var lockedFps: Int = Constants.frameRateTargetFPS
 ⋮----
 private(set) var photoQualityPrioritization: PhotoQualityPrioritization = .speed
+⋮----
+private var binning: BinningPreference = .automatic
 ⋮----
 func configure(
 ⋮----
@@ -1225,49 +1234,19 @@ func capturePhoto() async throws -> CVPixelBuffer {
 ⋮----
 private static func backCamera() throws -> AVCaptureDevice {
 ⋮----
-static func _limitsForTest(requestedSize: Size?, targetFps: Int) throws -> SettingsLimits {
+static func _limitsForTest(
+⋮----
 let avDevice = try backCamera()
 ⋮----
 private static func selectFormat(
 ⋮----
-let yuvFormats: [AVCaptureDevice.Format] = avDevice.formats.filter { format in
-⋮----
-let targetSize: Size = try {
-⋮----
-let exists = yuvFormats.contains { fmt in
-let d = CMVideoFormatDescriptionGetDimensions(fmt.formatDescription)
-⋮----
-let formatsAtSize = yuvFormats.filter { fmt in
-⋮----
-let fpsCapable = formatsAtSize.filter { Self.formatSupportsFps($0, targetFps) }
-⋮----
-private static func uniqueSupportedSizes(_ fullRangeFormats: [AVCaptureDevice.Format]) -> [Size] {
-var seen: Set<Size> = []
-var unique: [Size] = []
-⋮----
-let d = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
-let w = Int(d.width)
-let h = Int(d.height)
-⋮----
-let size = Size(width: w, height: h)
-⋮----
-private static func largestFourThreeSize(_ fullRangeFormats: [AVCaptureDevice.Format]) -> Size {
-let sizes = uniqueSupportedSizes(fullRangeFormats)
-⋮----
-private static func formatSupportsFps(_ format: AVCaptureDevice.Format, _ fps: Int) -> Bool {
-⋮----
-private static func supportedFpsDescription(_ formatsAtSize: [AVCaptureDevice.Format]) -> String {
-var seen: Set<String> = []
-let unique =
+let formats = avDevice.fullRangeFormats
+let choices = formats.map(\.captureFormat)
+let chosen = try CaptureFormatChoice.index(
 ⋮----
 private func formatForReconfigure(
 ⋮----
 let currentInput = avSession.inputs.compactMap { $0 as? AVCaptureDeviceInput }.first
-⋮----
-let formatsAtSize = dev.formats.filter { fmt in
-let subType = CMFormatDescriptionGetMediaSubType(fmt.formatDescription)
-⋮----
-let fpsCapable = formatsAtSize.filter { Self.formatSupportsFps($0, lockedFps) }
 ⋮----
 func validateReconfigure(to size: Size, keeping settings: CameraSettings) async throws {
 ⋮----
@@ -1299,6 +1278,35 @@ let maxGain = await device.maxWhiteBalanceGain
 let clamp: (Double) -> Float = { v in
 ```
 
+## File: CameraKit/Sources/CameraKit/CameraWait.swift
+```swift
+enum CameraWait {
+⋮----
+private static let confirmingFrames = 4.0
+⋮----
+private static let settlingFrames = 60.0
+⋮----
+static func whiteBalance(frame: Duration) -> Duration { longer(.milliseconds(400), confirmingFrames, frame) }
+⋮----
+static func focus(frame: Duration) -> Duration { .seconds(1) + usable(frame) * confirmingFrames }
+⋮----
+static func settling(frame: Duration) -> Duration { longer(.seconds(2), settlingFrames, frame) }
+⋮----
+static func exposureSearch(frame: Duration) -> Duration {
+⋮----
+static func nextFrame(frame: Duration) -> Duration { longer(.seconds(1), confirmingFrames, frame) }
+⋮----
+static func firstFrame(frame: Duration) -> Duration {
+⋮----
+static func session(frame: Duration) -> Duration {
+⋮----
+static func frame(fps: Int) -> Duration { fps > 0 ? .seconds(1) / fps : .zero }
+⋮----
+private static func longer(_ least: Duration, _ frames: Double, _ frame: Duration) -> Duration {
+⋮----
+private static func usable(_ frame: Duration) -> Duration { max(.zero, frame) }
+```
+
 ## File: CameraKit/Sources/CameraKit/Capabilities.swift
 ```swift
 public struct Size: Sendable, Hashable {
@@ -1317,7 +1325,11 @@ public let size: Size
 public let minFps: Int
 public let maxFps: Int
 ⋮----
-public init(size: Size, minFps: Int, maxFps: Int) {
+public let isBinned: Bool
+⋮----
+public init(size: Size, minFps: Int, maxFps: Int, isBinned: Bool = false) {
+⋮----
+public enum BinningPreference: String, Sendable, Hashable, CaseIterable {
 ⋮----
 public struct SessionCapabilities: Sendable, Hashable {
 public let supportedSizes: [Size]
@@ -1341,6 +1353,8 @@ public let evCompensationRange: ClosedRange<Float>
 ⋮----
 public let trackerResolution: Size
 ⋮----
+public let isActiveFormatBinned: Bool
+⋮----
 public init(
 ⋮----
 public struct OpenConfiguration: Sendable, Hashable {
@@ -1359,6 +1373,8 @@ public var trackerHeight: Int?
 public var captureOrientationAngleDeg: CGFloat
 ⋮----
 public var photoQualityPrioritization: PhotoQualityPrioritization
+⋮----
+public var binning: BinningPreference
 ⋮----
 public enum PhotoQualityPrioritization: String, Sendable, Hashable {
 ⋮----
@@ -1444,6 +1460,8 @@ func setIsoExposureManual(durationNs: Int64, iso: Float) async throws
 func setContinuousAutoExposure() async throws
 ⋮----
 func setFocusModeLocked(lensPosition: Float) async throws
+⋮----
+func setFocusModeLocked(lensPosition: Float, waitsForLens: Bool) async throws
 func setContinuousAutoFocus() async throws
 ⋮----
 func setWhiteBalanceModeLocked(gains: WhiteBalanceGains) async throws
@@ -1476,6 +1494,10 @@ func dumpAllFormats() async -> [String]
 public func readSnapshot() async -> DeviceStateSnapshot? { await lastSnapshot }
 ⋮----
 public var supportedFrameRates: [FrameRateRange] {
+⋮----
+public var isActiveFormatBinned: Bool {
+⋮----
+public func setFocusModeLocked(lensPosition: Float, waitsForLens: Bool) async throws {
 ⋮----
 public var activeFrameDurationSecondsForTest: (min: Double, max: Double) {
 ⋮----
@@ -1510,30 +1532,15 @@ var activeFrameDurationSecondsForTest: (min: Double, max: Double) {
 ⋮----
 var supportedSizes: [Size] {
 ⋮----
-var seen: Set<Size> = []
-var unique: [Size] = []
-⋮----
-let desc = format.formatDescription
-let pixelFormat = CMFormatDescriptionGetMediaSubType(desc)
-⋮----
-let dims = CMVideoFormatDescriptionGetDimensions(desc)
-let w = Int(dims.width)
-let h = Int(dims.height)
-⋮----
-let size = Size(width: w, height: h)
-⋮----
 var supportedFrameRates: [FrameRateRange] {
 ⋮----
-var seen: Set<FrameRateRange> = []
-var result: [FrameRateRange] = []
-⋮----
-let entry = FrameRateRange(
-⋮----
-let lArea = $0.size.width * $0.size.height
-let rArea = $1.size.width * $1.size.height
+var isActiveFormatBinned: Bool { avDevice.activeFormat.isVideoBinned }
 ⋮----
 func dumpAllFormats() -> [String] {
 ⋮----
+let desc = format.formatDescription
+let dims = CMVideoFormatDescriptionGetDimensions(desc)
+let pixelFormat = CMFormatDescriptionGetMediaSubType(desc)
 let four = fourCC(pixelFormat)
 let tag = bitDepthRangeTag(pixelFormat)
 let fps = format.videoSupportedFrameRateRanges
@@ -1568,6 +1575,8 @@ func setIsoExposureManual(durationNs: Int64, iso: Float) throws {
 func setContinuousAutoExposure() throws {
 ⋮----
 func setFocusModeLocked(lensPosition: Float) async throws {
+⋮----
+func setFocusModeLocked(lensPosition: Float, waitsForLens: Bool) async throws {
 ⋮----
 func setContinuousAutoFocus() throws {
 ⋮----
@@ -1618,7 +1627,9 @@ func awaitWBSettled() async {
 ⋮----
 private enum WBApplyKind {
 ⋮----
-func whiteBalanceApplyDeadline(frameDuration: CMTime) -> Duration {
+private func confirmation(
+⋮----
+let start = ContinuousClock.now
 ⋮----
 private func wbApplyAwait(
 ⋮----
@@ -1629,15 +1640,21 @@ let resumeOnce: @Sendable (CMTime) -> Bool = { t in
 ⋮----
 let kindLabel: String =
 ⋮----
-let deadline = whiteBalanceApplyDeadline(frameDuration: dev.activeVideoMaxFrameDuration)
+let confirm = confirmation(of: "wb-apply", kindLabel, resumeOnce)
+⋮----
+let deadline = CameraWait.whiteBalance(frame: dev.frameDuration)
 ⋮----
 private func focusApplyAwait(
+⋮----
+let deadline = CameraWait.focus(frame: dev.frameDuration)
 ⋮----
 private func aeSettledWait(avDevice: AVCaptureDevice) async {
 ⋮----
 let tokenSlot = Mutex<NSKeyValueObservation?>(nil)
 ⋮----
 let resumeOnce: @Sendable () -> Void = {
+⋮----
+let deadline = CameraWait.settling(frame: dev.frameDuration)
 ⋮----
 private func wbSettledWait(avDevice: AVCaptureDevice) async {
 ⋮----
@@ -1647,6 +1664,46 @@ let bytes: [UInt8] = [
 private func bitDepthRangeTag(_ pixelFormat: FourCharCode) -> String {
 ⋮----
 func clampFrameDuration(_ desired: CMTime, toSupportedRanges ranges: [AVFrameRateRange]) -> CMTime {
+```
+
+## File: CameraKit/Sources/CameraKit/CaptureFormat.swift
+```swift
+struct CaptureFormat: Sendable, Hashable {
+let size: Size
+⋮----
+let frameRates: [ClosedRange<Int>]
+⋮----
+let isBinned: Bool
+let isHDRCapable: Bool
+⋮----
+func runs(_ fps: Int) -> Bool { frameRates.contains { $0.contains(fps) } }
+⋮----
+enum CaptureFormatChoice {
+⋮----
+static func index(
+⋮----
+let allowed = formats.filter { binning.allows($0) }
+let size = size ?? largestFourThreeSize(of: allowed.isEmpty ? formats : allowed)
+let fitting = formats.indices.filter {
+⋮----
+let kind =
+⋮----
+static func sizes(of formats: [CaptureFormat]) -> [Size] {
+var seen: Set<Size> = []
+⋮----
+static func largestFourThreeSize(of formats: [CaptureFormat]) -> Size {
+let sizes = sizes(of: formats)
+⋮----
+static func frameRateRanges(of formats: [CaptureFormat]) -> [FrameRateRange] {
+var seen: Set<FrameRateRange> = []
+⋮----
+let areas = (first.size.width * first.size.height, second.size.width * second.size.height)
+⋮----
+private static func rateDescription(of formats: [CaptureFormat]) -> String {
+var seen: Set<ClosedRange<Int>> = []
+let ranges = formats.flatMap(\.frameRates).filter { seen.insert($0).inserted }
+⋮----
+func allows(_ format: CaptureFormat) -> Bool {
 ```
 
 ## File: CameraKit/Sources/CameraKit/Clock.swift
@@ -1722,8 +1779,6 @@ static let aeConvergenceTimeoutMs: Int = 5000
 static let fpsDegradedFraction: Double = 0.8
 ⋮----
 static let fpsDegradedStreakCount: Int = 3
-⋮----
-static let fpsMeasurementWindowFrames: Int = 30
 ⋮----
 static let hwErrorThresholdConsecutive: Int = 5
 ⋮----
@@ -1804,6 +1859,34 @@ let body = fields.map { "\"\($0.0)\":\($0.1)" }.joined(separator: ",")
 ⋮----
 private static func num(_ value: Double) -> String {
 var s = String(format: "%.4f", value)
+```
+
+## File: CameraKit/Sources/CameraKit/FrameRateMonitor.swift
+```swift
+struct FrameRateMonitor: Sendable {
+⋮----
+struct Shortfall: Sendable, Hashable {
+⋮----
+let delivered: Double
+⋮----
+let expected: Double
+⋮----
+var message: String { String(format: "%.1f of %.1f fps", delivered, expected) }
+⋮----
+private static let leastWindowMs = 1000.0
+private static let leastWindowFrames = 10.0
+⋮----
+private var windowStartMs: UInt64?
+private var frames = 0
+private var slowWindows = 0
+⋮----
+static func expectedRate(fps: Int, exposureNs: Int64?) -> Double {
+⋮----
+mutating func takeFrame(atMs nowMs: UInt64, expected: Double) -> Shortfall? {
+⋮----
+let elapsedMs = Double(nowMs - start)
+⋮----
+let delivered = Double(frames) * 1000 / elapsedMs
 ```
 
 ## File: CameraKit/Sources/CameraKit/FrameSet.swift
@@ -2661,6 +2744,13 @@ init(format: AVCaptureDevice.Format, of device: AVCaptureDevice, fps: Int) {
 let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
 ⋮----
 init(activeOn device: any CaptureDeviceProviding, fps: Int) async {
+⋮----
+var fullRangeFormats: [AVCaptureDevice.Format] {
+⋮----
+var frameDuration: Duration {
+⋮----
+var captureFormat: CaptureFormat {
+let dimensions = CMVideoFormatDescriptionGetDimensions(formatDescription)
 ⋮----
 var exposureDurationRangeNs: ClosedRange<Int64> {
 ⋮----

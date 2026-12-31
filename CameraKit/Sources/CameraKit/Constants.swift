@@ -19,12 +19,15 @@ enum Constants {
     static let captureOrientationAngleDeg: CGFloat = 0
     static let stateStreamBufferSize: Int = 64
     /// ADR-30: Deadline for startRunning() / stopRunning() awaited from @MainActor.
+    ///
+    /// `CameraWait.session(frame:)` lengthens it at low frame rates.
     static let sessionLifecycleTimeoutSeconds: Double = 2.0
     /// Deadline for the first delivered frame after a user-driven `open()`.
     ///
     /// No frame within this window fails `open()` with `sessionLifecycleTimeout`
     /// instead of returning a dead session. Normal first-frame latency is
-    /// ~100–200 ms, so 2 s is generous headroom.
+    /// ~100–200 ms, so 2 s is generous headroom. `CameraWait.firstFrame(frame:)`
+    /// lengthens it at low frame rates.
     static let firstFrameTimeoutSeconds: Double = 2.0
     // Frame-result heartbeat (07-settings.md §Frame-result heartbeat).
     static let frameResultHeartbeatHz: Int = 3
@@ -113,18 +116,17 @@ enum Constants {
 
     // Stage 09: AE convergence.
     /// AE convergence timeout — non-fatal notification. constants.md#AE_CONVERGENCE_TIMEOUT_MS.
+    ///
+    /// `CameraWait.exposureSearch(frame:)` lengthens it below 30 frames per second.
     static let aeConvergenceTimeoutMs: Int = 5000
 
     // Stage 09: FPS degradation.
-    /// Fraction of expected fps below which a window is counted as degraded.
+    /// Fraction of the expected rate below which a window of `FrameRateMonitor` is counted as degraded.
     ///
-    /// Expected fps accounts for manual exposure: min(1e9/exposureNs, targetFps).
     /// Replaces the upstream fixed floor (FPS_DEGRADED_THRESHOLD_FPS=15) — see DECISIONS.md.
     static let fpsDegradedFraction: Double = 0.8
     /// Consecutive below-threshold windows required before emitting. constants.md#FPS_DEGRADED_STREAK_COUNT.
     static let fpsDegradedStreakCount: Int = 3
-    /// One FPS measurement per window of this many frames. constants.md#FPS_MEASUREMENT_WINDOW_FRAMES.
-    static let fpsMeasurementWindowFrames: Int = 30
 
     // Stage 09: recovery.
     /// Consecutive HW failures before entering recovery. constants.md#HW_ERROR_THRESHOLD_CONSECUTIVE.
