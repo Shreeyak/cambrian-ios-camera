@@ -51,22 +51,49 @@ if let sample = result.sample {
   17 of 540 and 16 of 512. Near an edge it moves inwards until it fits, so its centre
   is then not the point you gave. Draw the reported square, not the point.
   `calibrationPatchSizePx` is the size of the black-point patch.
-- The camera takes its own white balance estimate from the middle of the frame. With a
-  point, CameraKit adjusts the locked gains in up to eight steps until the patch itself
-  is within 2% of neutral, and the colour-cast correction removes the rest. At 30 frames
-  per second each step takes a few frames.
+- CameraKit starts from the gains in force, reads the patch, and changes the locked gains at
+  most twice to bring it within 4% of neutral. It uses the gains with the best reading, and
+  the colour-cast correction removes the rest.
+- Each reading is the median of at least six frames over at least 0.2 s, so a lamp that
+  flickers with the mains does not mislead it. At 30 frames per second a reading takes about
+  0.4 s, and a calibration 0.4 to 1.5 s.
 - `CalibrationResult.before` and `CalibrationResult.after` are measured on the image
   before CameraKit's own corrections, so an earlier calibration does not affect a new one.
 
+### Refusing an unsuitable patch
+
+`CameraEngine.balanceWhite(at:upTo:)` measures in the same way and refuses a patch that
+does not show the colour of the lamp. It then returns with
+`CalibrationResult.refusal` set, and the white balance is as it was:
+
+- `WhiteBalanceRefusal.tooBright` — more than 5% of the patch's pixels are full.
+- `WhiteBalanceRefusal.tooDark` — no channel reaches 50 of 255.
+- `WhiteBalanceRefusal.coloured` — the patch has a colour that a lamp does not give to a
+  grey surface.
+
+```swift
+let result = try await engine.balanceWhite(at: point)
+if let refusal = result.refusal {
+    showMessage(for: refusal)       // the picture has not changed
+}
+```
+
+`upTo` says how far to go: `WhiteBalanceStep.hardwareGains` only locks the gains,
+`WhiteBalanceStep.colourCast` also corrects what they leave, and
+`WhiteBalanceStep.whitePoint` (the default) also lifts the patch to white. After
+`.hardwareGains`, an app can compute its own correction from `CalibrationResult.after` and
+set it with `CameraEngine.setProcessingParams(_:)`. An earlier colour-cast correction
+stays on until then, and does not fit the new gains.
+
 ### When a calibration fails
 
-Every patch is accepted, also a black, clipped or coloured one. The hardware gains stay
-between 1 and the camera's maximum, and the correction stays finite. A dark patch makes
-the picture far too bright, and a clipped one can leave a tint, so show the result and
+`calibrateWhite` accepts every patch, also a black, clipped or coloured one. The hardware
+gains stay between 1 and the camera's maximum, and the correction stays finite. A dark patch
+makes the picture far too bright, and a clipped one can leave a tint, so show the result and
 offer Cancel.
 
-`calibrateWhite` throws `EngineError.whiteBalanceCalibrationFailed(cause:reason:)`
-only when it cannot sample. The `WhiteBalanceCalibrationFailure` says why:
+Both calls throw `EngineError.whiteBalanceCalibrationFailed(cause:reason:)`
+only when they cannot sample. The `WhiteBalanceCalibrationFailure` says why:
 
 - `noFreshFrame` — the camera delivered no new frame, and CameraKit does not sample an
   older one.
@@ -74,9 +101,13 @@ only when it cannot sample. The `WhiteBalanceCalibrationFailure` says why:
 
 ### Letting the operator cancel
 
-A calibration is in force as soon as `calibrateWhite` returns. To offer Cancel, read the
-white balance once, before the operator can tap, and restore it on Cancel and after a
-tap that failed:
+While a calibration runs, cancel the `Task` that called it. The calibration stops, brings
+back the hardware's mode and gains and the corrections from before the call, and throws
+`CancellationError`.
+
+A calibration is in force as soon as `calibrateWhite` or `balanceWhite` returns. To offer
+Cancel after that, read the white balance once, before the operator can tap, and restore it
+on Cancel and after a tap that failed:
 
 ```swift
 let before = try await engine.whiteBalanceSnapshot()    // the calibrate button is pressed
@@ -91,10 +122,14 @@ processing.
 A call that throws brings back what was in force before that call. After an earlier,
 unconfirmed tap that is the unconfirmed calibration, so restore your own snapshot.
 
-A running calibration cannot be cancelled. While one runs, `whiteBalanceSnapshot()` and
-`restoreWhiteBalance(_:)` throw `EngineError.calibrationInProgress`: wait for the call to
-end, then restore. A restore takes up to 400 ms, and until it returns, calibrating, reading
-and changing the white balance throw the same error.
+When the snapshot is of automatic white balance, first set the first tap's
+`CalibrationResult.beforeGains` with `updateSettings` (`wbMode: .manual`). Automatic white
+balance that starts from gains for another colour can stop before the picture is neutral.
+
+While a calibration runs, `whiteBalanceSnapshot()` and `restoreWhiteBalance(_:)` throw
+`EngineError.calibrationInProgress`: wait for the call to end, then restore. A restore takes
+up to 400 ms, or four frames if that is longer, and until it returns, calibrating, reading and
+changing the white balance throw the same error.
 
 ### Adjusting the result
 
@@ -199,19 +234,24 @@ Use `.manual`, not `.locked`: `.manual` sets the calibrated gains, which the eng
 - `CalibrationResult.before` and `CalibrationResult.after` — the measured
   `RgbSample` (`RgbSample.r`, `RgbSample.g`, `RgbSample.b`) before the
   hardware gains were set, and with them locked.
-- `CalibrationResult.converged` — whether the hardware gains brought a chosen
-  patch within 2% of neutral. Always `true` without a sample point.
-- `CalibrationResult.iterations` — how many times the hardware gains were set.
+- `CalibrationResult.beforeGains` and `CalibrationResult.afterGains` — the hardware
+  gains at which each of the two was measured.
+- `CalibrationResult.converged` — whether the hardware gains alone brought the patch
+  within 4% of neutral.
+- `CalibrationResult.iterations` — how many other gains were tried, 0 to 2.
+- `CalibrationResult.refusal` — why `balanceWhite` changed nothing, or `nil`.
 - `CalibrationResult.sample` — a `CalibrationSample` with the square that was
   read, in pixels (`CalibrationSample.region`) and as fractions
-  (`CalibrationSample.normalizedRegion`), and the `Frame.timestampNs` of the two
-  frames it was read from.
+  (`CalibrationSample.normalizedRegion`), and the `Frame.timestampNs` of the last frame
+  of each of the two readings.
 
 ## Convergence and failure
 
-When `CalibrationResult.converged` is `false`, the hardware gains alone did not bring
-the patch within 2% of neutral, for example because it has a strong colour of its own. The calibration is applied all the same, with a colour-cast correction for what the gains
-left. A patch that is unsuitable for black point, and a white calibration that got no new
+When `CalibrationResult.converged` is `false` and `CalibrationResult.refusal` is `nil`,
+the hardware gains alone did not bring the patch within 4% of neutral, for example because
+the lamp changed to one of another colour. The calibration is applied all the same, with a
+colour-cast correction for what the gains left. A second call starts from the new gains and
+brings them closer. A patch that is unsuitable for black point, and a white calibration that got no new
 frame, are reported by **throwing**, and the calibration that was in force before the call
 stays in force.
 Handle thrown errors as a calibration failure

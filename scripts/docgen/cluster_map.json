@@ -6,7 +6,7 @@
     "configuration": ["OpenConfiguration", "SessionCapabilities", "PhotoQualityPrioritization", "FrameRateRange", "StreamConfiguration", "Size", "Rect"],
     "camera-settings": ["CameraSettings", "CameraMode", "WhiteBalanceMode", "WhiteBalancePreset", "CameraPosition"],
     "image-processing": ["ProcessingParameters"],
-    "calibration": ["CalibrationResult", "CalibrationSample", "WhiteBalanceSnapshot", "RgbSample", "WhiteBalanceGains","BlackPointDebug", "BlackPointChannelStats"],
+    "calibration": ["CalibrationResult", "CalibrationSample", "WhiteBalanceStep", "WhiteBalanceRefusal", "WhiteBalanceSnapshot", "RgbSample", "WhiteBalanceGains","BlackPointDebug", "BlackPointChannelStats"],
     "recording": ["RecordingOptions", "RecordingStart", "RecordingState", "PhotosDestination"],
     "stills": ["StillCaptureOutput"],
     "session-state": ["SessionState", "StreamId"],

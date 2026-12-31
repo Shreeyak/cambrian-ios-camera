@@ -1122,6 +1122,15 @@ final class MetalPipeline: @unchecked Sendable {
     ///   - region: The square, in output pixels (`CalibrationSample.region(around:in:)`).
     ///   - tap: The frame to read. It is held until the GPU has finished reading.
     func samplePatch(_ region: Rect, of tap: NaturalTap) async throws -> RgbSample {
+        try await measurePatch(region, of: tap).colour
+    }
+
+    /// The colour that `samplePatch(_:of:)` returns, and the share of the square's pixels that have a full channel.
+    ///
+    /// The share is from 0 to 1, and `WhiteBalanceSearch.fullValue` says from which value on a channel is full.
+    func measurePatch(
+        _ region: Rect, of tap: NaturalTap
+    ) async throws -> (colour: RgbSample, fullShare: Double) {
         let tex = tap.texture
         let patchSize = region.width
         // The shader reads a square and the buffers hold `centerPatchSizePx` squared.
@@ -1180,7 +1189,10 @@ final class MetalPipeline: @unchecked Sendable {
         let r = trimmedMean(buffer: bufR, count: count, trim: trimCount)
         let g = trimmedMean(buffer: bufG, count: count, trim: trimCount)
         let b = trimmedMean(buffer: bufB, count: count, trim: trimCount)
-        return RgbSample(r: Double(r), g: Double(g), b: Double(b))
+        let channels = [bufR, bufG, bufB].map { $0.contents().bindMemory(to: Float.self, capacity: count) }
+        let fullValue = Float(WhiteBalanceSearch.fullValue)
+        let fullCount = (0..<count).count(where: { index in channels.contains { $0[index] >= fullValue } })
+        return (RgbSample(r: Double(r), g: Double(g), b: Double(b)), Double(fullCount) / Double(count))
     }
 
     /// Samples the centered patch of the latest natural tap.

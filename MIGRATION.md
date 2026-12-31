@@ -347,3 +347,39 @@ These land in `v2.3.0`.
 - **White-balance gains outside the camera's range are moved to the nearest limit** in every
   call that sets them, `restoreWhiteBalance` included.
 - **Dart** receives the same refusals as `CameraErrorCode.settingsConflict`.
+
+---
+
+## 8. Changes in v2.4.0
+
+- **White calibration does not follow a flickering lamp any more.** `calibrateWhite` judged
+  each change of the hardware gains by one frame. Under a lamp on mains power a short
+  exposure gives each frame another light, and the gains then followed the flicker. It now
+  takes the median of at least six frames over at least 0.2 s for each reading, changes the
+  gains at most twice, and uses the gains with the best reading.
+- **New: `balanceWhite(at:upTo:)`** does the same and refuses a patch that is too bright, too
+  dark or clearly coloured. It then returns with `CalibrationResult.refusal` set and the
+  white balance as it was. `upTo: .hardwareGains` leaves CameraKit's own corrections alone,
+  for an app that sets them itself. `calibrateWhite` still accepts every patch.
+- **Cancelling the `Task` that calls `calibrateWhite` now stops the calibration**, brings
+  back the earlier white balance and throws `CancellationError`. Previously the calibration
+  ran to its end.
+- **`calibrateWhite` starts from the gains in force.** Previously it first returned the
+  camera to automatic white balance, which showed as a change of colour. Under a lamp of
+  another colour two changes of the gains may not reach neutral; the colour-cast correction
+  removes the rest, and a second call brings the gains closer. A dark or clipped patch keeps
+  the gains.
+- **A calibration takes longer**: about 0.4 s for each reading at 30 frames per second, so
+  0.4 to 1.5 s in all.
+- **Fields of `CalibrationResult` that mean something else now**, in Swift and in Dart:
+  - `converged` is `true` when the gains alone brought the patch within 4% of neutral
+    (previously 2%). A calibration without a sample point is measured too (previously always
+    `true`), and a dark or clipped patch gives `false`.
+  - `iterations` counts the other gains that were tried, 0 to 2. Previously it was 1 or more.
+  - `before` is measured at the gains in force, and `sample` has the times of the last frame
+    of each reading. The two times are the same when the gains did not change.
+- **New: `CalibrationResult.beforeGains` and `afterGains`**, the hardware gains before and
+  after.
+- **At fewer than 10 frames per second, calls that set gains wait up to four frames** for the
+  camera to confirm them, instead of 400 ms. A calibration could read a frame with the
+  earlier gains.

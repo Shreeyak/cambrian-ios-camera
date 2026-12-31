@@ -10,6 +10,8 @@ public enum CalibrationCompute {
     /// Gray-world reciprocal gains with per-iteration log-cap damping,
     /// stacked onto current device gains.
     ///
+    /// Kept for apps that call it; the engine's own calibrations use `WhiteBalanceSearch`.
+    ///
     /// Operates in **gamma-encoded sample space**. Linearization was tried and
     /// rejected — see "History" below. The per-iteration log2-space cap
     /// (`Constants.wbGrayWorldLogCap`) bounds the multiplicative gain change
@@ -92,14 +94,6 @@ public enum CalibrationCompute {
         let logR = log2(max(ratio, 1e-6))
         let cappedLog = max(-cap, min(cap, logR))
         return exp2(cappedLog)
-    }
-
-    /// Whether the channels of a gamma-encoded sample differ by at most
-    /// `Constants.wbPatchNeutralSpread` of the brightest one.
-    static func isNearlyNeutral(_ sample: RgbSample) -> Bool {
-        let high = max(sample.r, sample.g, sample.b)
-        let low = min(sample.r, sample.g, sample.b)
-        return high - low <= Constants.wbPatchNeutralSpread * high
     }
 
     // MARK: - linear-normalization-stage: statistical black point

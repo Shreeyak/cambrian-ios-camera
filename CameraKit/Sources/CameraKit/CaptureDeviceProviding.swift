@@ -55,18 +55,17 @@ public protocol CaptureDeviceProviding: AnyObject, Sendable {
     /// the first delivered buffer that has the new gains applied.
     ///
     /// Wraps `AVCaptureDevice.setWhiteBalanceModeLocked(whiteBalanceTemperatureAndTintValues:handler:)`
-    /// (iOS 26.0+) and bridges its `handler` to async/await with a 400 ms
-    /// deadline. AVF fires the handler within 1–3 frames in steady state; a
-    /// longer deadline blocks the calibration flow unnecessarily on a genuine
-    /// miss. Returns the buffer timestamp AVF reports as the first frame
+    /// (iOS 26.0+) and bridges its `handler` to async/await with the deadline
+    /// `whiteBalanceApplyDeadline(frameDuration:)`. AVF fires the handler within
+    /// 1–3 frames in steady state; a longer deadline blocks the calibration flow
+    /// unnecessarily on a genuine miss. Returns the buffer timestamp AVF reports as the first frame
     /// carrying the preset gains (`CMTime.invalid` if the deadline fired —
     /// logged at error level). Caller must hold `lockForConfiguration()`.
     func setWhiteBalanceModeLockedToPresetAwaitingApply(_ preset: WhiteBalancePreset) async -> CMTime
 
     /// Locks WB to explicit gains and awaits buffer-with-gains, same shape as
-    /// the preset variant. Used inside `calibrateWB`'s iterative loop where
-    /// each iteration writes computed gains and waits for the natural texture
-    /// to reflect them before resampling.
+    /// the preset variant. A white calibration calls it before each reading, so
+    /// that it reads only frames with the gains that it set.
     func setWhiteBalanceModeLockedToGainsAwaitingApply(_ gains: WhiteBalanceGains) async -> CMTime
 
     /// Awaits `isAdjustingExposure == false` via KVO. Returns immediately if
@@ -515,10 +514,19 @@ private enum WBApplyKind {
     case gains(AVCaptureDevice.WhiteBalanceGains)
 }
 
+/// How long `wbApplyAwait` waits for the camera to confirm a white balance: four frames, and at least 400 ms.
+///
+/// The camera confirms with the first frame that has the new gains, 1–3 frames later. At 5 frames per second that is
+/// up to 600 ms.
+func whiteBalanceApplyDeadline(frameDuration: CMTime) -> Duration {
+    guard frameDuration.isNumeric else { return .milliseconds(400) }
+    return .seconds(max(0.4, 4 * frameDuration.seconds))
+}
+
 /// Locks WB via the requested AVF API and resumes when AVF reports the first
 /// buffer carrying the new gains.
 ///
-/// Returns the AVF-supplied buffer timestamp, or `CMTime.invalid` if the 400 ms
+/// Returns the AVF-supplied buffer timestamp, or `CMTime.invalid` if the
 /// deadline fired (logged at error level so field traces surface the miss
 /// frequency). CAS-races the handler against the deadline so a missed callback
 /// can't hang calibration. Mirrors the `wbSettledWait` pattern (ADR-30 —
@@ -561,12 +569,13 @@ private func wbApplyAwait(
             case .preset(_, let label): "preset=\(label)"
             case .gains(let g): "gains=(\(g.redGain), \(g.greenGain), \(g.blueGain))"
             }
+        let deadline = whiteBalanceApplyDeadline(frameDuration: dev.activeVideoMaxFrameDuration)
         Task {
-            try? await Task.sleep(for: .milliseconds(400))
+            try? await Task.sleep(for: deadline)
             if resumeOnce(.invalid) {
                 CameraKitLog.error(
                     .engine,
-                    "wb-apply handler missed 400ms deadline (\(kindLabel))")
+                    "wb-apply handler missed its deadline of \(deadline) (\(kindLabel))")
             }
         }
     }
@@ -580,7 +589,7 @@ private func wbApplyAwait(
 /// frequency). CAS-races the completion handler against the deadline so a
 /// missed callback can't hang the caller. Mirrors `wbApplyAwait` (ADR-30 —
 /// `withTaskGroup` over an unresumed continuation is forbidden). Focus racks
-/// mechanically, so the deadline is longer than WB's (1 s vs 400 ms).
+/// mechanically, so the deadline is longer than WB's at 30 fps (1 s vs 400 ms).
 private func focusApplyAwait(
     avDevice: AVCaptureDevice,
     lensPosition: Float

@@ -78,18 +78,12 @@ enum Constants {
     /// mostly (not merely partly) dark. Build-time tunable.
     static let blackPointMinKeptFraction: Double = 0.4
 
-    /// Per-step log2-space cap on the gain change of `CalibrationCompute.grayWorldGains`,
-    /// which a white calibration at a sample point repeats.
+    /// Per-step log2-space cap on the gain change of `CalibrationCompute.grayWorldGains`.
     static let wbGrayWorldLogCap: Float = 0.25
-    /// Largest spread between a patch's channels, as a fraction of the brightest
-    /// (gamma space), at which the hardware gains count as matched to the patch.
+    /// How many frames a white calibration leaves out after the first one with new hardware gains.
     ///
-    /// 0.02 is 4 of 200 levels. The colour-cast correction removes what is left.
-    static let wbPatchNeutralSpread: Double = 0.02
-    /// Most times a white calibration at a sample point sets the hardware gains.
-    ///
-    /// Eight steps of `wbGrayWorldLogCap` can change a gain fourfold.
-    static let wbPatchMaxIterations: Int = 8
+    /// The camera can blend a frame with the ones before it, which still had the old gains.
+    static let wbSettleFrames: Int = 2
     /// Per-frame wall-clock budget at 30fps (constants.md line 15).
     static let frameLatencyBudgetMs: Int = 33
 
