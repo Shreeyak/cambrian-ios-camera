@@ -38,7 +38,8 @@ Both values come from the image as the camera delivers it, without CameraKit's o
 corrections, so an earlier calibration does not affect a new one.
 
 - A pixel with a channel of 250 of 255 or more, or 15 or less, is left out. A patch with
-  more than 30% of such pixels is refused.
+  more than 30% of such pixels is refused. Frames that a flickering lamp leaves too dark for
+  this do not count, as long as a quarter of the frames are lit.
 - **White balance.** CameraKit starts from the automatic white balance gains that were in
   force before the first calibration, and changes the locked hardware gains at most twice,
   trying each on 0.2 s of capture. A clearly coloured patch is refused before any gain
@@ -58,8 +59,8 @@ and leaves the white balance and the white level as they were. Its
 ``WhiteCalibrationRefusal/code`` is one of:
 
 - `tooBright` — more than 30% of the patch is left out, mostly full pixels.
-- `tooDark` — more than 30% is left out as dark, no channel reaches 50 of 255, or the
-  brightness peak is below 128.
+- `tooDark` — more than 30% is left out as dark in more than three quarters of the frames,
+  no channel reaches 50 of 255, or the brightness peak is below 128.
 - `noClearPeak` — fewer than 40% of the kept pixels are within 10 of the brightness peak.
 - `coloured` — the patch has a colour that a lamp does not give to a grey surface.
 - `noNewPicture` — the camera delivered no new frame.
@@ -80,8 +81,8 @@ try await engine.restoreWhiteBalance(before)
 The ``WhiteBalanceSnapshot`` holds the hardware's white balance (automatic, or the locked
 gains), the colour-cast correction and the white level.
 
-While a calibration or a restore runs, the calls that calibrate, read, clear or change the
-white balance throw ``EngineError/calibrationInProgress``.
+While a calibration, a restore or a clear runs, the calls that calibrate, read, clear or
+change the white balance throw ``EngineError/calibrationInProgress``.
 
 ### Balance and level are separate
 
@@ -103,7 +104,7 @@ try await engine.enableWhiteBalance()
 ```
 
 Use `.manual`, not `.locked`: `.manual` sets the calibrated gains, which the engine keeps
-until the camera is closed, while `.locked` holds the gains that automatic white balance has
+through a close and reopen, while `.locked` holds the gains that automatic white balance has
 just reached.
 
 ## Black-point calibration

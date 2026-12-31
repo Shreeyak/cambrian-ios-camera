@@ -147,6 +147,45 @@ struct WhiteBalanceSearchTests {
         }
     }
 
+    /// Lamps on 50 Hz mains repeat their light every third frame at 30 fps, and any of the three can come first.
+    @Test(
+        "frames without light do not count while a quarter of the frames are lit",
+        arguments: [[0.0, 1, 1], [1, 0, 1], [1, 1, 0], [0, 0, 1], [0, 1, 0], [1, 0, 0]],
+        [PatchSamples.readingNs, PatchSamples.windowNs])
+    func unlitFrames(flicker: [Double], lastingNs: Int64) {
+        let lit = RgbSample(r: 0.6, g: 0.7, b: 0.65)
+        let black = RgbSample(r: 0, g: 0, b: 0)
+        var samples = PatchSamples(lasting: lastingNs)
+        while !samples.isEnough {
+            let colour = flicker[samples.frames % 3] == 0 ? black : lit
+            samples.take(patch(of: colour), atNs: frameNs(samples.frames))
+        }
+        #expect(samples.dropFault == nil, "\(samples.litFrames) of \(samples.frames) lit")
+        #expect(abs(samples.spot.g - lit.g) < 0.001 && abs(samples.spot.r - lit.r) < 0.001)
+    }
+
+    @Test("a patch that is dark, or lit in less than a quarter of the frames, is refused as too dark")
+    func mostlyUnlit() {
+        for litEvery in [Int.max, 5] {
+            var samples = PatchSamples(lasting: PatchSamples.windowNs)
+            while !samples.isEnough {
+                let value = samples.frames % litEvery == litEvery - 1 ? 0.7 : 0.02
+                samples.take(patch(of: RgbSample(r: value, g: value, b: value)), atNs: frameNs(samples.frames))
+            }
+            #expect(samples.dropFault == .tooDark, "\(samples.litFrames) of \(samples.frames) lit")
+        }
+    }
+
+    @Test("full pixels in the lit frames still refuse the patch")
+    func fullWhenLit() {
+        var samples = PatchSamples(lasting: PatchSamples.windowNs)
+        while !samples.isEnough {
+            let value = [0, 0.7, 1][samples.frames % 3]
+            samples.take(patch(of: RgbSample(r: value, g: value, b: value)), atNs: frameNs(samples.frames))
+        }
+        #expect(samples.dropFault == .tooBright)
+    }
+
     // MARK: Search
 
     @Test("a grey patch keeps the gains")
@@ -160,7 +199,7 @@ struct WhiteBalanceSearchTests {
     /// Lamps on 50 Hz mains repeat their light every third frame at 30 fps, and any of the three can come first.
     @Test(
         "a nearly grey patch reaches neutral under a flickering lamp",
-        arguments: [[1.0], [0.3, 0.9, 1], [0.9, 1, 0.3], [1, 0.3, 0.9], [0.3, 1, 0.6]])
+        arguments: [[1.0], [0.3, 0.9, 1], [0.9, 1, 0.3], [1, 0.3, 0.9], [0.3, 1, 0.6], [0, 0.9, 1], [1, 0, 0]])
     func flicker(flicker: [Double]) throws {
         var camera = Camera(light: Self.nearlyGrey, flicker: flicker)
         let (found, changes) = try camera.search()
@@ -256,16 +295,32 @@ struct WhiteBalanceSearchTests {
         #expect(accepted > 100)
     }
 
-    @Test("the colour-cast factors bring red and blue light to the green light")
-    func chroma() {
+    @Test(
+        "the colour-cast factors bring red and blue light to the green light, above the black point",
+        arguments: [(0.0, 0.0, 0.0), (0.02, 0.005, 0.04)])
+    func chroma(black: (r: Double, g: Double, b: Double)) {
         let spot = RgbSample(r: 0.62, g: 0.55, b: 0.48)
-        let factors = WhiteBalanceSearch.chroma(for: spot)
-        let green = CalibrationCompute.srgbToLinear(spot.g)
+        var processing = ProcessingParameters.identity
+        processing.blackPointR = black.r
+        processing.blackPointG = black.g
+        processing.blackPointB = black.b
+        processing.blackPointEnabled = true
+        let offsets = RgbSample(r: black.r, g: black.g, b: black.b)
+        let factors = WhiteBalanceSearch.chroma(for: spot, above: offsets)
+        processing.wbChromaR = factors.r
+        processing.wbChromaG = factors.g
+        processing.wbChromaB = factors.b
+        processing.wbChromaEnabled = true
+        // What the shader makes of the spot, in linear light.
+        let shader = ColorUniform(processing)
+        let red = Float(CalibrationCompute.srgbToLinear(spot.r)) * shader.aR + shader.bR
+        let green = Float(CalibrationCompute.srgbToLinear(spot.g)) * shader.aG + shader.bG
+        let blue = Float(CalibrationCompute.srgbToLinear(spot.b)) * shader.aB + shader.bB
         #expect(factors.g == 1)
-        #expect(abs(CalibrationCompute.srgbToLinear(spot.r) * factors.r - green) < 1e-9)
-        #expect(abs(CalibrationCompute.srgbToLinear(spot.b) * factors.b - green) < 1e-9)
+        #expect(abs(red - green) < 1e-6 && abs(blue - green) < 1e-6, "\(red) \(green) \(blue)")
         // With these factors the colour is grey, so its luma is the green value.
-        #expect(abs(WhiteLevelSearch.luma(of: spot, times: factors) - spot.g) < 1e-9)
+        let luma = WhiteLevelSearch.luma(of: spot, above: offsets, times: factors)
+        #expect(abs(luma - CalibrationCompute.linearToSrgb(Double(green))) < 1e-6)
     }
 
     // MARK: White level
@@ -300,6 +355,18 @@ struct WhiteBalanceSearchTests {
         #expect(try level([[230: 50]]).level == 1)
         #expect(try level([[128: 50]]).level == 2)
         #expect(abs(try level([[170: 50]], shiftedBy: 10.0 / 255).peak - 180.0 / 255) < 1e-9)
+    }
+
+    /// The dark edge of a flickering lamp's band lies in the patch in the frame that happens to peak highest.
+    @Test("a peak is judged by the clearest of the frames that are about as bright")
+    func shareOfTheBrightestFrames() throws {
+        let clear = [180: 50]
+        let halfDark = [182: 34, 60: 33, 90: 33]
+        for frames in [[clear, halfDark], [halfDark, clear]] {
+            #expect(try level(frames).peak == 182.0 / 255)
+        }
+        // A clear peak of a much darker moment says nothing about the brightest one.
+        #expect(refusal { _ = try level([[150: 50], halfDark]) } == .noClearPeak)
     }
 
     @Test("a low, a spread out or a missing peak is refused")

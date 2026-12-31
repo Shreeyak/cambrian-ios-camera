@@ -42,10 +42,11 @@ struct FrameRateMonitorTests {
 
     @Test("a warning takes three slow windows in a row, and names both rates")
     func streak() {
+        // Two slow windows, two at the full rate, and two slow ones. Each part begins with a window of 1 s.
         var monitor = FrameRateMonitor()
-        #expect(warnings(&monitor, seconds: 2.5, delivered: 60, expected: 120).isEmpty)
-        #expect(warnings(&monitor, from: 2.6, seconds: 2, delivered: 120, expected: 120).isEmpty)
-        #expect(warnings(&monitor, from: 4.7, seconds: 2.2, delivered: 60, expected: 120).isEmpty)
+        #expect(warnings(&monitor, seconds: 2, delivered: 60, expected: 120).isEmpty)
+        #expect(warnings(&monitor, from: 2.01, seconds: 2, delivered: 120, expected: 120).isEmpty)
+        #expect(warnings(&monitor, from: 4.02, seconds: 2.2, delivered: 60, expected: 120).isEmpty)
 
         monitor = FrameRateMonitor()
         var shortfall: FrameRateMonitor.Shortfall?

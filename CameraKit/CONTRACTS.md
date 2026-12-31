@@ -288,9 +288,9 @@ private var currentProcessing: ProcessingParameters?
 ⋮----
 private var calibrationTask: (any CalibrationTask)?
 ⋮----
-private var isRestoringWhiteBalance = false
+private var isResettingWhiteBalance = false
 ⋮----
-private var isWhiteBalanceBusy: Bool { calibrationTask != nil || isRestoringWhiteBalance }
+private var isWhiteBalanceBusy: Bool { calibrationTask != nil || isResettingWhiteBalance }
 ⋮----
 private var isWhiteBalanceCalibrated = false
 ⋮----
@@ -498,10 +498,15 @@ public func updateSettings(_ settings: CameraSettings) async throws {
 ⋮----
 private func _updateSettingsBypassingCalibrationGuard(_ settings: CameraSettings) async throws {
 ⋮----
+let mergesTrialGains = isWhiteBalanceBusy
 let merged = mergedOntoCurrentSettings(settings)
 ⋮----
 let latched = await device.lastSnapshot
-let resolved = try SettingsCoupling.apply(rules: merged, latched: latched)
+var resolved = try SettingsCoupling.apply(rules: merged, latched: latched)
+⋮----
+let leavesWhiteBalance =
+⋮----
+var applied = resolved
 ⋮----
 let effectiveWB = resolved.wbMode ?? .auto
 ⋮----
@@ -649,9 +654,10 @@ var step = try search.take(first)
 ⋮----
 var tap =
 ⋮----
-let provisional = WhiteBalanceSearch.chroma(for: best.spot)
-⋮----
 var correction = currentProcessing ?? .identity
+let black =
+⋮----
+let provisional = WhiteBalanceSearch.chroma(for: best.spot, above: black)
 ⋮----
 var samples = PatchSamples(lasting: PatchSamples.windowNs)
 var levels = WhiteLevelSearch()
@@ -660,7 +666,7 @@ let frame = try await pipeline.patchStatistics(region, of: tap, correctedBy: cor
 ⋮----
 let window = WhiteBalanceSearch.Reading(
 ⋮----
-let chroma = WhiteBalanceSearch.chroma(for: window.spot)
+let chroma = WhiteBalanceSearch.chroma(for: window.spot, above: black)
 let shift =
 ⋮----
 private func settledTap(
@@ -2382,6 +2388,8 @@ var droppedShare: Double {
 let dropped = bright + dark + coloured
 let total = dropped + kept
 ⋮----
+var isUnlit: Bool {
+⋮----
 var meanLight: RgbSample? {
 func mean(_ histogram: [Int]) -> Double? {
 var sum = 0.0
@@ -2391,7 +2399,7 @@ struct LumaPeak: Sendable, Hashable {
 ⋮----
 private static let sigma = 2.0
 ⋮----
-private static let reach = 10
+static let reach = 10
 ⋮----
 let value: Int
 ⋮----
@@ -2416,8 +2424,12 @@ static let highestLevel = 2.0
 private static let leastPeak = 128
 private static let leastShare = 0.4
 ⋮----
-private(set) var peak: LumaPeak?
+private var shares: [Int: Double] = [:]
 private var drops = (bright: 0, dark: 0, coloured: 0)
+⋮----
+var peak: LumaPeak? {
+⋮----
+let share = shares.filter { $0.key >= highest - LumaPeak.reach }.values.max() ?? 0
 ⋮----
 mutating func take(_ frame: PatchStatistics) {
 ⋮----
@@ -2425,8 +2437,9 @@ func result(shiftedBy shift: Double = 0) throws -> (level: Double, peak: Double)
 ⋮----
 let value = min(max(Double(peak.value) / 255 + shift, 0), 1)
 ⋮----
-static func luma(of spot: RgbSample, times chroma: RgbSample) -> Double {
-func corrected(_ value: Double, _ factor: Double) -> Double {
+static func luma(of spot: RgbSample, above black: RgbSample, times chroma: RgbSample) -> Double {
+func corrected(_ value: Double, _ black: Double, _ factor: Double) -> Double {
+let light = (CalibrationCompute.srgbToLinear(value) - black) * factor
 ⋮----
 static func level(lifting value: Double) -> Double {
 let level =
@@ -3008,11 +3021,17 @@ static let readingNs: Int64 = 200_000_000
 ⋮----
 static let windowNs: Int64 = 1_500_000_000
 ⋮----
+private static let leastLitShare = 0.25
+⋮----
 private let lastingNs: Int64
 ⋮----
 private var sum = (r: 0.0, g: 0.0, b: 0.0)
 private var kept = 0
+⋮----
 private var drops = (bright: 0, dark: 0, coloured: 0)
+⋮----
+private var unlitDrops = (bright: 0, dark: 0, coloured: 0)
+private(set) var litFrames = 0
 private(set) var frames = 0
 private(set) var firstNs: Int64 = 0
 private(set) var lastNs: Int64 = 0
@@ -3090,7 +3109,11 @@ let light = light(of: spot)
 ⋮----
 static func confirm(_ window: Reading) throws {
 ⋮----
-static func chroma(for spot: RgbSample) -> RgbSample {
+static func chroma(for spot: RgbSample, above black: RgbSample) -> RgbSample {
+⋮----
+func rest(_ value: Double, _ black: Double) -> Double {
+⋮----
+let green = rest(light.g, black.g)
 ⋮----
 private func gains(after reading: Reading) -> WhiteBalanceGains {
 let spot = reading.spot

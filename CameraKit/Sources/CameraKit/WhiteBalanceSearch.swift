@@ -4,17 +4,30 @@ import Foundation
 ///
 /// Under a lamp on mains power a short exposure gives some frames a dark band, which can lie over the patch. The mean
 /// over a span of time takes the lamp's flicker in at any frame rate. It holds running sums and no frame.
+///
+/// A frame in which the band leaves too little light in more than 30% of the patch is unlit, and says nothing about the
+/// patch. A lamp that flickers at 100 Hz can do that to every third frame at 30 frames per second, so unlit frames are
+/// left out whole, and the patch is judged by the others. A frame with too many full pixels does count, because the
+/// brightest moment of the lamp sets the white level.
 struct PatchSamples: Sendable {
     /// The capture time of a reading that only steers the hardware gains.
     static let readingNs: Int64 = 200_000_000
     /// The capture time of the window that gives the white balance and the white level.
     static let windowNs: Int64 = 1_500_000_000
+    /// The least share of the frames that has to be lit.
+    ///
+    /// Below a third, because a reading of seven frames can hold two of a lamp that lights every third one.
+    private static let leastLitShare = 0.25
 
     private let lastingNs: Int64
     /// The sum of the light of every kept pixel.
     private var sum = (r: 0.0, g: 0.0, b: 0.0)
     private var kept = 0
+    /// The pixels left out of the lit frames.
     private var drops = (bright: 0, dark: 0, coloured: 0)
+    /// The pixels left out of the unlit frames.
+    private var unlitDrops = (bright: 0, dark: 0, coloured: 0)
+    private(set) var litFrames = 0
     private(set) var frames = 0
     private(set) var firstNs: Int64 = 0
     private(set) var lastNs: Int64 = 0
@@ -32,6 +45,13 @@ struct PatchSamples: Sendable {
         if frames == 0 { firstNs = timestampNs }
         lastNs = timestampNs
         frames += 1
+        if frame.isUnlit {
+            unlitDrops.bright += frame.bright
+            unlitDrops.dark += frame.dark
+            unlitDrops.coloured += frame.coloured
+            return
+        }
+        litFrames += 1
         if let light = frame.meanLight {
             let pixels = Double(frame.kept)
             sum.r += light.r * pixels
@@ -52,7 +72,7 @@ struct PatchSamples: Sendable {
         return RgbSample(r: channel(sum.r), g: channel(sum.g), b: channel(sum.b))
     }
 
-    /// The share of the patch that was left out, over all frames.
+    /// The share of the patch that was left out, over the lit frames; 1 without any.
     var droppedShare: Double {
         let dropped = drops.bright + drops.dark + drops.coloured
         return dropped + kept > 0 ? Double(dropped) / Double(dropped + kept) : 1
@@ -60,6 +80,9 @@ struct PatchSamples: Sendable {
 
     /// Why too much of the patch was left out to use it, or `nil`.
     var dropFault: WhiteCalibrationRefusal.Code? {
+        if Double(litFrames) < Self.leastLitShare * Double(frames) {
+            return Self.fault(bright: unlitDrops.bright, dark: unlitDrops.dark, coloured: unlitDrops.coloured)
+        }
         guard droppedShare > PatchStatistics.mostDroppedShare else { return nil }
         return Self.fault(bright: drops.bright, dark: drops.dark, coloured: drops.coloured)
     }
@@ -179,9 +202,15 @@ struct WhiteBalanceSearch: Sendable {
     }
 
     /// The factors on the light that make a gamma-encoded colour grey, with green as the anchor.
-    static func chroma(for spot: RgbSample) -> RgbSample {
+    ///
+    /// - Parameter black: The black point in force, as light, which the shader subtracts before it applies the factors.
+    static func chroma(for spot: RgbSample, above black: RgbSample) -> RgbSample {
         let light = light(of: spot)
-        return RgbSample(r: light.g / light.r, g: 1, b: light.g / light.b)
+        func rest(_ value: Double, _ black: Double) -> Double {
+            max(value - black, CalibrationCompute.srgbToLinear(leastValue))
+        }
+        let green = rest(light.g, black.g)
+        return RgbSample(r: green / rest(light.r, black.r), g: 1, b: green / rest(light.b, black.b))
     }
 
     /// Gains that bring red and blue closer to green, the smallest of the three 1.

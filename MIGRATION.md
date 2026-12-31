@@ -371,7 +371,8 @@ case .refused(let refusal): show(refusal.errorDescription ?? refusal.message)
 - A refusal is a result, not an error, and changes nothing. Its `code` is `tooBright`,
   `tooDark`, `noClearPeak`, `coloured` or `noNewPicture`.
 - Pixels with a channel of 250 or more, or 15 or less, are left out. A patch with more than
-  30% of such pixels is refused.
+  30% of such pixels is refused. Frames that a flickering lamp leaves too dark for this do
+  not count, as long as a quarter of the frames are lit.
 - The balance is the mean light over 1.5 s of capture, at every frame rate. The level lifts
   the patch's most frequent brightness to 200 of 255, by a factor from 1 to 2.
 - A calibration takes about 2 to 4 s: longer when the gains have to change, and at low

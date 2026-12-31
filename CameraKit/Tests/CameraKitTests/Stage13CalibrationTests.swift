@@ -146,11 +146,14 @@ struct WhiteCalibrationTests {
         }
     }
 
-    @Test("a flickering lamp does not mislead the gains", .timeLimit(.minutes(1)))
-    func flickeringLamp() async throws {
+    /// At 30 fps a lamp on 50 Hz mains repeats its light every third frame, and can leave one or two of them dark.
+    @Test(
+        "a flickering lamp does not mislead the gains", .timeLimit(.minutes(1)),
+        arguments: [[0.3, 0.9, 1], [0, 0.9, 1], [0, 0, 1]])
+    func flickeringLamp(flicker: [Double]) async throws {
         let scene = OSAllocatedUnfairLock(initialState: Scene())
         scene.withLock {
-            $0.flicker = [0.3, 0.9, 1]
+            $0.flicker = flicker
             // Slow enough for the engine to see every frame.
             $0.frameInterval = .milliseconds(20)
         }
@@ -160,8 +163,9 @@ struct WhiteCalibrationTests {
         }
     }
 
-    /// Refused patches: the light of the patch, and the brightness of the lamp. The last is dim but not too dark
-    /// for the gains, so it is refused for its level after they have changed.
+    /// Refused patches: the light of the patch, and the brightness of the lamp.
+    ///
+    /// The last is dim but not too dark for the gains, so it is refused for its level after they have changed.
     private static let unsuitable:
         [(reason: WhiteCalibrationRefusal.Code, light: (r: Double, g: Double, b: Double), level: Double)] = [
             (.coloured, (r: 0.60, g: 0.03, b: 0.02), 1), (.tooDark, left, 0.01), (.tooBright, left, 1000),
@@ -231,7 +235,96 @@ struct WhiteCalibrationTests {
         }
     }
 
+    /// The request is merged at the first gains and reaches the camera after the last ones.
+    @Test("a slow change of other settings does not bring back gains from the trial", .timeLimit(.minutes(1)))
+    func slowSettingsDuringACalibration() async throws {
+        let scene = OSAllocatedUnfairLock(initialState: Scene())
+        try await withSimulatedCamera(scene) { engine, camera in
+            let hold = Hold()
+            camera.willReportISORange = { await hold.passFirstCallWhenReleased() }
+            let running = Task { try await calibrate(engine, at: CGPoint(x: 0.2, y: 0.5)) }
+            while scene.withLock({ $0.lockedGains.isEmpty }) { try await Task.sleep(for: .milliseconds(1)) }
+            let updating = Task { try await engine.updateSettings(CameraSettings(focusMode: .auto)) }
+            await hold.reached()
+            let result = try await running.value
+            hold.release()
+            try await updating.value
+
+            #expect(result.gains != camera.grayWorld)
+            #expect(camera.currentDeviceWBGains == result.gains)
+            #expect(try await engine.whiteBalanceSnapshot().gains == result.gains)
+            #expect(await engine.currentSettingsSnapshot()?.focusMode == .auto)
+        }
+    }
+
+    // MARK: Closing
+
+    @Test("a calibration and its automatic gains outlast a close", .timeLimit(.minutes(1)))
+    func closeKeepsACalibration() async throws {
+        try await withSimulatedCamera { engine, camera in
+            _ = try await calibrate(engine, at: CGPoint(x: 0.2, y: 0.5))
+            let state = try await engine.whiteBalanceSnapshot()
+            await engine.close()
+            try await reopen(engine, camera)
+            #expect(state.automaticGains == camera.grayWorld)
+            #expect(try await engine.whiteBalanceSnapshot() == state)
+        }
+    }
+
+    @Test("a close during a calibration returns with the previous white balance in place", .timeLimit(.minutes(1)))
+    func closeDuringACalibration() async throws {
+        try await withSimulatedCamera { engine, camera in
+            _ = try await calibrate(engine, at: CGPoint(x: 0.2, y: 0.5))
+            let state = try await engine.whiteBalanceSnapshot()
+            let gains = camera.currentDeviceWBGains
+            let running = Task { try await engine.calibrateWhitePatch(at: CGPoint(x: 0.8, y: 0.5)) }
+            while camera.currentDeviceWBGains == gains { try await Task.sleep(for: .milliseconds(1)) }
+            await engine.close()
+            try await reopen(engine, camera)
+            #expect(try await engine.whiteBalanceSnapshot() == state)
+            await #expect(throws: CancellationError.self) { _ = try await running.value }
+        }
+    }
+
+    /// What `open()` does, without the real camera.
+    private func reopen(_ engine: CameraEngine, _ camera: FakeCaptureDeviceProviding) async throws {
+        try await engine._installPipelineForTest(captureSize: Size(width: 256, height: 256), camera: camera)
+        await engine._markOpenForTest()
+    }
+
     // MARK: Clearing
+
+    @Test("while the camera is closed, clearing the balance also clears the remembered lock", .timeLimit(.minutes(1)))
+    func clearingWhenClosed() async throws {
+        try await withSimulatedCamera { engine, camera in
+            let result = try await calibrate(engine, at: CGPoint(x: 0.2, y: 0.5))
+            await engine.close()
+            try await engine.clearWhiteBalance()
+            #expect(await engine.currentSettingsSnapshot()?.wbMode == .auto)
+            try await reopen(engine, camera)
+            let state = try await engine.whiteBalanceSnapshot()
+            #expect(state.gains == nil && !state.isCalibrated && !state.isChromaEnabled)
+            #expect(state.whitePointLevel == result.level && state.isWhitePointEnabled)
+        }
+    }
+
+    @Test("during a clear, no calibration starts", .timeLimit(.minutes(1)))
+    func nothingInterruptsAClear() async throws {
+        try await withSimulatedCamera { engine, camera in
+            _ = try await calibrate(engine, at: CGPoint(x: 0.2, y: 0.5))
+            let hold = Hold()
+            camera.willReportISORange = { await hold.passFirstCallWhenReleased() }
+            let clearing = Task { try await engine.clearWhiteBalance() }
+            await hold.reached()
+            do {
+                _ = try await engine.calibrateWhitePatch(at: CGPoint(x: 0.8, y: 0.5))
+                Issue.record("accepted")
+            } catch EngineError.calibrationInProgress {}
+            hold.release()
+            try await clearing.value
+            #expect(try await engine.whiteBalanceSnapshot().gains == nil)
+        }
+    }
 
     @Test("the balance and the level clear separately", .timeLimit(.minutes(1)))
     func clearingSeparately() async throws {
@@ -468,6 +561,26 @@ struct WhiteCalibrationTests {
             Issue.record("threw \(error)")
         }
         return nil
+    }
+
+    /// Holds the first call that reaches it until the test releases it.
+    private final class Hold: Sendable {
+        private let state = OSAllocatedUnfairLock(initialState: (calls: 0, isReleased: false))
+
+        func passFirstCallWhenReleased() async {
+            let call = state.withLock {
+                $0.calls += 1
+                return $0.calls
+            }
+            guard call == 1 else { return }
+            while !state.withLock({ $0.isReleased }) { try? await Task.sleep(for: .milliseconds(1)) }
+        }
+
+        func reached() async {
+            while state.withLock({ $0.calls == 0 }) { try? await Task.sleep(for: .milliseconds(1)) }
+        }
+
+        func release() { state.withLock { $0.isReleased = true } }
     }
 
     /// What a test can change while the simulated camera runs.
