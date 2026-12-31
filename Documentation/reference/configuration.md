@@ -98,10 +98,10 @@ Target height (px) of the downsampled `tracker` lane. The tracker width is deriv
 struct SessionCapabilities
 ```
 
-### init(supportedSizes:supportedFrameRates:activeFrameRate:activeCaptureResolution:activeCropRegion:streamPixelFormat:isoRange:exposureDurationRangeNs:focusRange:zoomRange:evCompensationRange:trackerResolution:isActiveFormatBinned:)
+### init(supportedSizes:supportedFrameRates:activeFrameRate:activeCaptureResolution:activeCropRegion:streamPixelFormat:isoRange:exposureDurationRangeNs:focusRange:zoomRange:evCompensationRange:trackerResolution:isActiveFormatBinned:isGlobalToneMappingEnabled:)
 
 ```swift
-init(supportedSizes: [Size], supportedFrameRates: [FrameRateRange] = [], activeFrameRate: Int = 30, activeCaptureResolution: Size, activeCropRegion: Rect, streamPixelFormat: String, isoRange: ClosedRange<Float>, exposureDurationRangeNs: ClosedRange<Int64>, focusRange: ClosedRange<Double>, zoomRange: ClosedRange<Double>, evCompensationRange: ClosedRange<Float>, trackerResolution: Size, isActiveFormatBinned: Bool = false)
+init(supportedSizes: [Size], supportedFrameRates: [FrameRateRange] = [], activeFrameRate: Int = 30, activeCaptureResolution: Size, activeCropRegion: Rect, streamPixelFormat: String, isoRange: ClosedRange<Float>, exposureDurationRangeNs: ClosedRange<Int64>, focusRange: ClosedRange<Double>, zoomRange: ClosedRange<Double>, evCompensationRange: ClosedRange<Float>, trackerResolution: Size, isActiveFormatBinned: Bool = false, isGlobalToneMappingEnabled: Bool = false)
 ```
 
 ### activeCaptureResolution
@@ -153,6 +153,14 @@ let isActiveFormatBinned: Bool
 ```
 
 Whether the camera runs a binned format. With `BinningPreference.automatic` this is how to learn which kind was chosen.
+
+### isGlobalToneMappingEnabled
+
+```swift
+let isGlobalToneMappingEnabled: Bool
+```
+
+Whether one tone curve applies to the whole picture. The engine switches this on with every format. `false` means the camera did not take it, and `CameraEngine.errorStream()` carries a warning.
 
 ### isoRange
 
@@ -324,10 +332,10 @@ struct StreamConfiguration
 
 Active stream configuration emitted on `CameraEngine.streamConfigurationStream()`. Fires after `setResolution(...)` resolves to a new camera stream size or after `setCropRegion(...)` mutates the active crop.
 
-### init(activeCaptureResolution:activeCropRegion:)
+### init(activeCaptureResolution:activeCropRegion:isGlobalToneMappingEnabled:)
 
 ```swift
-init(activeCaptureResolution: Size, activeCropRegion: Rect)
+init(activeCaptureResolution: Size, activeCropRegion: Rect, isGlobalToneMappingEnabled: Bool = false)
 ```
 
 ### activeCaptureResolution
@@ -341,6 +349,14 @@ let activeCaptureResolution: Size
 ```swift
 let activeCropRegion: Rect
 ```
+
+### isGlobalToneMappingEnabled
+
+```swift
+let isGlobalToneMappingEnabled: Bool
+```
+
+As `SessionCapabilities.isGlobalToneMappingEnabled`.
 
 ## Size
 

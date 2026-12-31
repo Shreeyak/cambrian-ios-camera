@@ -277,6 +277,14 @@ Sensor-metadata heartbeat at `frameRateTargetFPS / frameResultHeartbeatIntervalF
 nonisolated func getPersistedProcessingParameters() -> ProcessingParameters?
 ```
 
+### isGlobalToneMappingOn()
+
+```swift
+func isGlobalToneMappingOn() async -> Bool
+```
+
+Whether global tone mapping (one tone curve for the whole picture) is on, read from the camera now. The engine switches it on with every format; there is no setter. `false` while no camera is open.
+
 ### lockedPixels(stream:)
 
 ```swift
@@ -575,6 +583,12 @@ func errorStream() -> AsyncStream<CameraError>
 
 ```swift
 func frameResultStream() -> AsyncStream<FrameResult>
+```
+
+### isGlobalToneMappingOn()
+
+```swift
+func isGlobalToneMappingOn() async -> Bool
 ```
 
 ### open(configuration:)
