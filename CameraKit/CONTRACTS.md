@@ -328,6 +328,8 @@ private nonisolated let streamConfigContinuationBox =
 private let cachedStreamConfigStream = Mailbox<AsyncStream<StreamConfiguration>>()
 private var currentCropRegion: Rect?
 ⋮----
+private var isGlobalToneMappingEnabled = false
+⋮----
 private var cropEnabled: Bool = false
 private var configuredCrop: Rect?
 ⋮----
@@ -419,6 +421,12 @@ let evMax = await device.maxExposureTargetBias
 let timeout =
 ⋮----
 let delivered = await awaitFirstFrame(timeout: timeout)
+⋮----
+public func isGlobalToneMappingOn() async -> Bool {
+⋮----
+func checkGlobalToneMapping(of device: any CaptureDeviceProviding) async {
+⋮----
+let message = "Global tone mapping is off: the camera may map levels differently in parts of the picture."
 ⋮----
 public func close() async {
 ⋮----
@@ -959,6 +967,7 @@ func close() async
 func currentStateSnapshot() -> SessionState
 func currentSettingsSnapshot() -> CameraSettings?
 func currentProcessingParametersSnapshot() -> ProcessingParameters?
+func isGlobalToneMappingOn() async -> Bool
 ⋮----
 func stateStream() -> AsyncStream<SessionState>
 func errorStream() -> AsyncStream<CameraError>
@@ -1301,6 +1310,8 @@ public let trackerResolution: Size
 ⋮----
 public let isActiveFormatBinned: Bool
 ⋮----
+public let isGlobalToneMappingEnabled: Bool
+⋮----
 public init(
 ⋮----
 public struct OpenConfiguration: Sendable, Hashable {
@@ -1443,6 +1454,8 @@ public var supportedFrameRates: [FrameRateRange] {
 ⋮----
 public var isActiveFormatBinned: Bool {
 ⋮----
+public var isGlobalToneMappingEnabled: Bool {
+⋮----
 public func setFocusModeLocked(lensPosition: Float, waitsForLens: Bool) async throws {
 ⋮----
 public var activeFrameDurationSecondsForTest: (min: Double, max: Double) {
@@ -1481,6 +1494,8 @@ var supportedSizes: [Size] {
 var supportedFrameRates: [FrameRateRange] {
 ⋮----
 var isActiveFormatBinned: Bool { avDevice.activeFormat.isVideoBinned }
+⋮----
+var isGlobalToneMappingEnabled: Bool { avDevice.isGlobalToneMappingEnabled }
 ⋮----
 func dumpAllFormats() -> [String] {
 ⋮----
@@ -2764,6 +2779,8 @@ var exposureDurationRangeNs: ClosedRange<Int64> {
 let minNs = minExposureDuration.finiteNanoseconds ?? 0
 let maxNs = maxExposureDuration.finiteNanoseconds ?? minNs
 ⋮----
+func enableGlobalToneMapping() {
+⋮----
 func setCustomExposure(durationNs: Int64, iso: Float) throws {
 let format = activeFormat
 let times = format.exposureDurationRangeNs
@@ -2865,7 +2882,9 @@ public struct StreamConfiguration: Sendable, Hashable {
 public let activeCaptureResolution: Size
 public let activeCropRegion: Rect
 ⋮----
-public init(activeCaptureResolution: Size, activeCropRegion: Rect) {
+public let isGlobalToneMappingEnabled: Bool
+⋮----
+public init(activeCaptureResolution: Size, activeCropRegion: Rect, isGlobalToneMappingEnabled: Bool = false) {
 ```
 
 ## File: CameraKit/Sources/CameraKit/TexturePoolManager.swift

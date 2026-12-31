@@ -79,6 +79,9 @@ class CambrianIosCameraPlugin :
     override fun currentProcessingParameters(callback: (Result<ProcessingParameters?>) -> Unit) =
         callback(Result.failure(iosOnly("currentProcessingParameters")))
 
+    override fun isGlobalToneMappingOn(callback: (Result<Boolean>) -> Unit) =
+        callback(Result.failure(iosOnly("isGlobalToneMappingOn")))
+
     override fun currentState(callback: (Result<SessionState>) -> Unit) =
         callback(Result.failure(iosOnly("currentState")))
 

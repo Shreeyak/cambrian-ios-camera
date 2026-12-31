@@ -19,6 +19,8 @@ public protocol CaptureDeviceProviding: AnyObject, Sendable {
     var supportedFrameRates: [FrameRateRange] { get async }
     /// Whether the active format is a binned one (`AVCaptureDevice.Format.isVideoBinned`).
     var isActiveFormatBinned: Bool { get async }
+    /// Whether one tone curve applies to the whole picture (`AVCaptureDevice.isGlobalToneMappingEnabled`).
+    var isGlobalToneMappingEnabled: Bool { get async }
     /// Test-only: the live `activeVideoMin/MaxFrameDuration` in seconds.
     ///
     /// Reads the real values set on the hardware so a device test can confirm the
@@ -150,6 +152,11 @@ extension CaptureDeviceProviding {
         get async { false }
     }
 
+    /// Default: on, for fakes without tone mapping, so that they raise no warning.
+    public var isGlobalToneMappingEnabled: Bool {
+        get async { true }
+    }
+
     /// Default: the setter without the choice, for fakes without a lens.
     public func setFocusModeLocked(lensPosition: Float, waitsForLens: Bool) async throws {
         try await setFocusModeLocked(lensPosition: lensPosition)
@@ -266,6 +273,8 @@ final actor LiveCaptureDevice: CaptureDeviceProviding {
     }
 
     var isActiveFormatBinned: Bool { avDevice.activeFormat.isVideoBinned }
+
+    var isGlobalToneMappingEnabled: Bool { avDevice.isGlobalToneMappingEnabled }
 
     /// Internal debug helper — enumerates every `AVCaptureDevice.Format`.
     ///

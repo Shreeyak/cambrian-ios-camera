@@ -137,6 +137,15 @@ class MockCameraEngineHostApi extends _i1.Mock
       ) as _i4.Future<_i2.ProcessingParameters?>);
 
   @override
+  _i4.Future<bool> isGlobalToneMappingOn() => (super.noSuchMethod(
+        Invocation.method(
+          #isGlobalToneMappingOn,
+          [],
+        ),
+        returnValue: _i4.Future<bool>.value(false),
+      ) as _i4.Future<bool>);
+
+  @override
   _i4.Future<void> updateSettings(_i2.CameraSettings? settings) =>
       (super.noSuchMethod(
         Invocation.method(

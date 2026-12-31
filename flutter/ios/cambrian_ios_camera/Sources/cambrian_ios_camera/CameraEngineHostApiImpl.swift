@@ -191,6 +191,15 @@ extension CambrianIosCameraPlugin: CameraEngineHostApi {
         }
     }
 
+    func isGlobalToneMappingOn(
+        completion: @escaping (Result<Bool, any Error>) -> Void
+    ) {
+        let engine = self.engine
+        Task {
+            completion(.success(await engine?.isGlobalToneMappingOn() ?? false))
+        }
+    }
+
     // MARK: - Control
 
     func updateSettings(

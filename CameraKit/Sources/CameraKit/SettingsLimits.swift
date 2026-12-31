@@ -157,6 +157,20 @@ extension AVCaptureDevice.Format {
 /// The caller holds `lockForConfiguration()`; without it they raise `NSGenericException`.
 extension AVCaptureDevice {
 
+    /// Switches global tone mapping on, so that one tone curve applies to the whole picture.
+    ///
+    /// Has to come after every change of the active format or of the session's preset, and after
+    /// the input joins a session: each switches it off. The engine reads it back and warns if it
+    /// is off.
+    func enableGlobalToneMapping() {
+        // Setting it on a format without support raises.
+        guard activeFormat.isGlobalToneMappingSupported else {
+            CameraKitLog.warning(.engine, "the active format does not support global tone mapping")
+            return
+        }
+        isGlobalToneMappingEnabled = true
+    }
+
     func setCustomExposure(durationNs: Int64, iso: Float) throws {
         let format = activeFormat
         let times = format.exposureDurationRangeNs

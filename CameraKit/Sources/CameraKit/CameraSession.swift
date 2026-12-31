@@ -253,6 +253,8 @@ final class CameraSession: @unchecked Sendable {
             toSupportedRanges: avDevice.activeFormat.videoSupportedFrameRateRanges)
         avDevice.activeVideoMinFrameDuration = frameDuration
         avDevice.activeVideoMaxFrameDuration = frameDuration
+        // Here for the same reason: the input and the preset of step 4 switch it off.
+        avDevice.enableGlobalToneMapping()
         avDevice.unlockForConfiguration()
 
         // Register interruption and runtime-error observers now that configuration is committed.
@@ -502,6 +504,7 @@ final class CameraSession: @unchecked Sendable {
         if dev.activeFormat.isVideoHDRSupported {
             dev.isVideoHDREnabled = false
         }
+        dev.enableGlobalToneMapping()
         // Re-assert the near-focus restriction (configure sets it too;
         // re-applied here in case an activeFormat change resets it).
         if dev.isAutoFocusRangeRestrictionSupported {

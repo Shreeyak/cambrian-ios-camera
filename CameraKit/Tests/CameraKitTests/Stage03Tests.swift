@@ -300,6 +300,7 @@ final class FakeCaptureDeviceProviding: CaptureDeviceProviding, @unchecked Senda
     var confirmGains: (@Sendable (WhiteBalanceGains) async -> CMTime)?
     /// Called before each answer to `isoRange`.
     var willReportISORange: (@Sendable () async -> Void)?
+    var isGlobalToneMappingEnabled = true
 
     init(grayWorld: WhiteBalanceGains = WhiteBalanceGains(red: 1, green: 1, blue: 1)) {
         self.grayWorld = grayWorld

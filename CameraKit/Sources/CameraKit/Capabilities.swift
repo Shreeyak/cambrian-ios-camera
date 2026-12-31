@@ -130,6 +130,11 @@ public struct SessionCapabilities: Sendable, Hashable {
     ///
     /// With `BinningPreference.automatic` this is how to learn which kind was chosen.
     public let isActiveFormatBinned: Bool
+    /// Whether one tone curve applies to the whole picture.
+    ///
+    /// The engine switches this on with every format. `false` means the camera did not take it,
+    /// and `CameraEngine.errorStream()` carries a warning.
+    public let isGlobalToneMappingEnabled: Bool
 
     public init(
         supportedSizes: [Size],
@@ -144,7 +149,8 @@ public struct SessionCapabilities: Sendable, Hashable {
         zoomRange: ClosedRange<Double>,
         evCompensationRange: ClosedRange<Float>,
         trackerResolution: Size,
-        isActiveFormatBinned: Bool = false
+        isActiveFormatBinned: Bool = false,
+        isGlobalToneMappingEnabled: Bool = false
     ) {
         self.supportedSizes = supportedSizes
         self.supportedFrameRates = supportedFrameRates
@@ -159,6 +165,7 @@ public struct SessionCapabilities: Sendable, Hashable {
         self.evCompensationRange = evCompensationRange
         self.trackerResolution = trackerResolution
         self.isActiveFormatBinned = isActiveFormatBinned
+        self.isGlobalToneMappingEnabled = isGlobalToneMappingEnabled
     }
 }
 

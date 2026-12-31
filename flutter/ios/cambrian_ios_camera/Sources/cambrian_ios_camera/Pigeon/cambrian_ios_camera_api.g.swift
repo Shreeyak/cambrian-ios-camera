@@ -972,6 +972,7 @@ protocol CameraEngineHostApi {
   func currentState(completion: @escaping (Result<SessionState, Error>) -> Void)
   func currentSettings(completion: @escaping (Result<CameraSettings?, Error>) -> Void)
   func currentProcessingParameters(completion: @escaping (Result<ProcessingParameters?, Error>) -> Void)
+  func isGlobalToneMappingOn(completion: @escaping (Result<Bool, Error>) -> Void)
   func updateSettings(settings: CameraSettings, completion: @escaping (Result<Void, Error>) -> Void)
   func setResolution(size: PSize, completion: @escaping (Result<Void, Error>) -> Void)
   func setProcessingParams(params: ProcessingParameters, completion: @escaping (Result<Void, Error>) -> Void)
@@ -1080,6 +1081,21 @@ class CameraEngineHostApiSetup {
       }
     } else {
       currentProcessingParametersChannel.setMessageHandler(nil)
+    }
+    let isGlobalToneMappingOnChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.cambrian_ios_camera.CameraEngineHostApi.isGlobalToneMappingOn\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      isGlobalToneMappingOnChannel.setMessageHandler { _, reply in
+        api.isGlobalToneMappingOn { result in
+          switch result {
+          case .success(let res):
+            reply(wrapResult(res))
+          case .failure(let error):
+            reply(wrapError(error))
+          }
+        }
+      }
+    } else {
+      isGlobalToneMappingOnChannel.setMessageHandler(nil)
     }
     let updateSettingsChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.cambrian_ios_camera.CameraEngineHostApi.updateSettings\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
     if let api = api {

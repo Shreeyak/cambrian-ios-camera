@@ -972,6 +972,7 @@ interface CameraEngineHostApi {
   fun currentState(callback: (Result<SessionState>) -> Unit)
   fun currentSettings(callback: (Result<CameraSettings?>) -> Unit)
   fun currentProcessingParameters(callback: (Result<ProcessingParameters?>) -> Unit)
+  fun isGlobalToneMappingOn(callback: (Result<Boolean>) -> Unit)
   fun updateSettings(settings: CameraSettings, callback: (Result<Unit>) -> Unit)
   fun setResolution(size: PSize, callback: (Result<Unit>) -> Unit)
   fun setProcessingParams(params: ProcessingParameters, callback: (Result<Unit>) -> Unit)
@@ -1086,6 +1087,24 @@ interface CameraEngineHostApi {
         if (api != null) {
           channel.setMessageHandler { _, reply ->
             api.currentProcessingParameters{ result: Result<ProcessingParameters?> ->
+              val error = result.exceptionOrNull()
+              if (error != null) {
+                reply.reply(wrapError(error))
+              } else {
+                val data = result.getOrNull()
+                reply.reply(wrapResult(data))
+              }
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.cambrian_ios_camera.CameraEngineHostApi.isGlobalToneMappingOn$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { _, reply ->
+            api.isGlobalToneMappingOn{ result: Result<Boolean> ->
               val error = result.exceptionOrNull()
               if (error != null) {
                 reply.reply(wrapError(error))

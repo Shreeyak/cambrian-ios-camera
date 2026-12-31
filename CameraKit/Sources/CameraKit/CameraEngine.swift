@@ -169,6 +169,8 @@ public actor CameraEngine {
         Mutex<AsyncStream<StreamConfiguration>.Continuation?>(nil)
     private let cachedStreamConfigStream = Mailbox<AsyncStream<StreamConfiguration>>()
     private var currentCropRegion: Rect?
+    // What `checkGlobalToneMapping(of:)` last read, for the published stream configuration.
+    private var isGlobalToneMappingEnabled = false
     // Crop policy/geometry split (camera-crop-config D3). `cropEnabled` is the
     // policy (full-frame when false); `configuredCrop` remembers the last geometry
     // so disable→re-enable restores it. Both default to disabled/full-frame.
@@ -618,6 +620,7 @@ public actor CameraEngine {
         let supportedSizes = await device.supportedSizes
         let supportedFrameRates = await device.supportedFrameRates
         let isActiveFormatBinned = await device.isActiveFormatBinned
+        await checkGlobalToneMapping(of: device)
         // P2a — the REAL crop rect, derived from the pipeline's outputSize +
         // cropOrigin: full-frame Rect(0,0,captureW,captureH) when uncropped.
         let activeCropRegion = Self.activeCropRect(for: pipeline)
@@ -672,8 +675,28 @@ public actor CameraEngine {
             zoomRange: zoomMin...zoomMax,
             evCompensationRange: evMin...evMax,
             trackerResolution: pipeline.resolvedTrackerSize,
-            isActiveFormatBinned: isActiveFormatBinned
+            isActiveFormatBinned: isActiveFormatBinned,
+            isGlobalToneMappingEnabled: isGlobalToneMappingEnabled
         )
+    }
+
+    /// Whether global tone mapping (one tone curve for the whole picture) is on, read from the camera now.
+    ///
+    /// The engine switches it on with every format; there is no setter. `false` while no camera is open.
+    public func isGlobalToneMappingOn() async -> Bool {
+        guard let device = cameraSession?.device else { return false }
+        return await device.isGlobalToneMappingEnabled
+    }
+
+    /// Reads whether global tone mapping is on, as every change of format should leave it, and warns if not.
+    ///
+    /// The camera keeps running without it.
+    func checkGlobalToneMapping(of device: any CaptureDeviceProviding) async {
+        isGlobalToneMappingEnabled = await device.isGlobalToneMappingEnabled
+        guard !isGlobalToneMappingEnabled else { return }
+        let message = "Global tone mapping is off: the camera may map levels differently in parts of the picture."
+        CameraKitLog.warning(.engine, message)
+        publishError(CameraError(code: .configurationFailed, message: message, isFatal: false))
     }
 
     /// Closes the camera session and releases all resources.
@@ -870,7 +893,8 @@ public actor CameraEngine {
         updateActiveConfiguration(from: pipeline)
         let cfg = StreamConfiguration(
             activeCaptureResolution: pipeline.captureSize,
-            activeCropRegion: Self.activeCropRect(for: pipeline))
+            activeCropRegion: Self.activeCropRect(for: pipeline),
+            isGlobalToneMappingEnabled: isGlobalToneMappingEnabled)
         streamConfigContinuationBox.withLock { $0?.yield(cfg) }
     }
 
@@ -1360,6 +1384,7 @@ public actor CameraEngine {
             throw error
         }
         await resumeDelivery(on: session)
+        if let device = session.device { await checkGlobalToneMapping(of: device) }
         CameraKitLog.notice(
             .engine,
             "[resolution] startRunning returned sessionRunning=\(session.avSession.isRunning)")
@@ -1385,6 +1410,7 @@ public actor CameraEngine {
         guard cameraSession === session else { return }
         metalPipeline = previous
         await resumeDelivery(on: session)
+        if let device = session.device { await checkGlobalToneMapping(of: device) }
     }
 
     /// Reopens the GPU gate and restarts a stopped session, as far as the phase allows.

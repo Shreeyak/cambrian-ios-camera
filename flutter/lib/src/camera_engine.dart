@@ -154,6 +154,12 @@ class CameraEngine {
   Future<g.ProcessingParameters?> currentProcessingParameters() =>
       _guard(_api.currentProcessingParameters);
 
+  /// Whether global tone mapping (one tone curve for the whole picture) is on.
+  ///
+  /// The camera switches it on with every format; there is no setter. `false`
+  /// while no camera is open.
+  Future<bool> isGlobalToneMappingOn() => _guard(_api.isGlobalToneMappingOn);
+
   // MARK: - Streams
 
   /// The camera's state changes.
