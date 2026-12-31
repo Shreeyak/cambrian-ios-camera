@@ -250,14 +250,44 @@ extension CameraKit.RgbSample {
     func toPigeon() -> RgbSample { RgbSample(r: r, g: g, b: b) }
 }
 
-extension CameraKit.CalibrationResult {
-    func toPigeon() -> CalibrationResult {
-        CalibrationResult(
-            before: before.toPigeon(),
-            after: after.toPigeon(),
-            converged: converged,
-            iterations: Int64(iterations)
-        )
+extension CameraKit.WhiteCalibrationRefusal.Code {
+    func toPigeon() -> WhiteRefusalCode {
+        switch self {
+        case .tooBright: return .tooBright
+        case .tooDark: return .tooDark
+        case .noClearPeak: return .noClearPeak
+        case .coloured: return .coloured
+        case .noNewPicture: return .noNewPicture
+        }
+    }
+}
+
+extension CameraKit.WhiteCalibrationResult {
+    func toPigeon() -> WhiteCalibrationResult {
+        switch self {
+        case .calibrated(let values):
+            return WhiteCalibrationResult(
+                calibration: WhiteCalibration(
+                    gainR: Double(values.gains.red),
+                    gainG: Double(values.gains.green),
+                    gainB: Double(values.gains.blue),
+                    chroma: values.chroma.toPigeon(),
+                    level: values.level,
+                    spot: values.spot.toPigeon(),
+                    peak: values.peak,
+                    gainChanges: Int64(values.gainChanges),
+                    patch: values.sample.region.toPigeon()
+                )
+            )
+        case .refused(let refusal):
+            return WhiteCalibrationResult(
+                refusal: WhiteCalibrationRefusal(
+                    code: refusal.code.toPigeon(),
+                    message: refusal.message,
+                    advice: refusal.advice
+                )
+            )
+        }
     }
 }
 
@@ -408,10 +438,6 @@ extension Error {
                 message = "Calibration is already in flight."
                 isFatal = false
             case .blackPointCalibrationFailed(let reason):
-                pigeonCode = .calibrationFailed
-                message = reason
-                isFatal = false
-            case .whiteBalanceCalibrationFailed(_, let reason):
                 pigeonCode = .calibrationFailed
                 message = reason
                 isFatal = false

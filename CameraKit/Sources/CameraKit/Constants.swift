@@ -19,12 +19,15 @@ enum Constants {
     static let captureOrientationAngleDeg: CGFloat = 0
     static let stateStreamBufferSize: Int = 64
     /// ADR-30: Deadline for startRunning() / stopRunning() awaited from @MainActor.
+    ///
+    /// `CameraWait.session(frame:)` lengthens it at low frame rates.
     static let sessionLifecycleTimeoutSeconds: Double = 2.0
     /// Deadline for the first delivered frame after a user-driven `open()`.
     ///
     /// No frame within this window fails `open()` with `sessionLifecycleTimeout`
     /// instead of returning a dead session. Normal first-frame latency is
-    /// ~100–200 ms, so 2 s is generous headroom.
+    /// ~100–200 ms, so 2 s is generous headroom. `CameraWait.firstFrame(frame:)`
+    /// lengthens it at low frame rates.
     static let firstFrameTimeoutSeconds: Double = 2.0
     // Frame-result heartbeat (07-settings.md §Frame-result heartbeat).
     static let frameResultHeartbeatHz: Int = 3
@@ -32,25 +35,14 @@ enum Constants {
     // Session-only teardown budget for setResolution (03-camera-session.md).
     static let resolutionResizeTimeoutSeconds: Double = 5.0
     // Stage 04 — color pipeline + sample-center-patch (architecture/constants.md).
-    /// Square center-patch size in pixels for the calibration center-patch sampler
-    /// (`dispatchCenterPatchOnNatural`) (constants.md line 35).
+    /// Side in pixels of the square that black-point calibration reads (constants.md line 35).
     static let centerPatchSizePx: Int = 96
-    /// Per-side trim ratio for the patch sampler's trimmed mean.
-    ///
-    /// 0.075 ≡ 7.5 % bottom + 7.5 % top discarded per channel. Chosen to reject
-    /// hot pixels and specular highlights without sacrificing too much sample
-    /// area on a 96² patch (~691 of 9216 px per side at 7.5 %).
-    static let centerPatchTrimRatio: Double = 0.075
     // MARK: - linear-normalization-stage — color-normalization constants
 
-    /// White-point calibration target in **display (gamma) space**: 250/255.
+    /// The value in **display (gamma) space** that the white level lifts a patch's peak to: 200/255.
     ///
-    /// The neutralized white reference is lifted to this level (≈ 250 in uint8),
-    /// not a forced 1.0 — keeps the reference balanced without mandatory highlight
-    /// clipping. Converted to linear before forming the white-point scale. Raise
-    /// toward 1.0 for a pure-white DL feed. Build-time only (color-normalization
-    /// design D6).
-    static let whitePointTargetDisplay: Double = 250.0 / 255.0  // ≈ 0.9804
+    /// Lines on the slide are up to 2.4 times as bright as the glass, so the glass stays well below full.
+    static let whitePointTargetDisplay: Double = 200.0 / 255.0
 
     /// Black-point noise margin as a **σ-multiplier**: `offset = mean + k·σ`.
     ///
@@ -78,18 +70,12 @@ enum Constants {
     /// mostly (not merely partly) dark. Build-time tunable.
     static let blackPointMinKeptFraction: Double = 0.4
 
-    /// Per-step log2-space cap on the gain change of `CalibrationCompute.grayWorldGains`,
-    /// which a white calibration at a sample point repeats.
+    /// Per-step log2-space cap on the gain change of `CalibrationCompute.grayWorldGains`.
     static let wbGrayWorldLogCap: Float = 0.25
-    /// Largest spread between a patch's channels, as a fraction of the brightest
-    /// (gamma space), at which the hardware gains count as matched to the patch.
+    /// How many frames a white calibration leaves out after the first one with new hardware gains.
     ///
-    /// 0.02 is 4 of 200 levels. The colour-cast correction removes what is left.
-    static let wbPatchNeutralSpread: Double = 0.02
-    /// Most times a white calibration at a sample point sets the hardware gains.
-    ///
-    /// Eight steps of `wbGrayWorldLogCap` can change a gain fourfold.
-    static let wbPatchMaxIterations: Int = 8
+    /// The camera can blend a frame with the ones before it, which still had the old gains.
+    static let wbSettleFrames: Int = 2
     /// Per-frame wall-clock budget at 30fps (constants.md line 15).
     static let frameLatencyBudgetMs: Int = 33
 
@@ -119,18 +105,17 @@ enum Constants {
 
     // Stage 09: AE convergence.
     /// AE convergence timeout — non-fatal notification. constants.md#AE_CONVERGENCE_TIMEOUT_MS.
+    ///
+    /// `CameraWait.exposureSearch(frame:)` lengthens it below 30 frames per second.
     static let aeConvergenceTimeoutMs: Int = 5000
 
     // Stage 09: FPS degradation.
-    /// Fraction of expected fps below which a window is counted as degraded.
+    /// Fraction of the expected rate below which a window of `FrameRateMonitor` is counted as degraded.
     ///
-    /// Expected fps accounts for manual exposure: min(1e9/exposureNs, targetFps).
     /// Replaces the upstream fixed floor (FPS_DEGRADED_THRESHOLD_FPS=15) — see DECISIONS.md.
     static let fpsDegradedFraction: Double = 0.8
     /// Consecutive below-threshold windows required before emitting. constants.md#FPS_DEGRADED_STREAK_COUNT.
     static let fpsDegradedStreakCount: Int = 3
-    /// One FPS measurement per window of this many frames. constants.md#FPS_MEASUREMENT_WINDOW_FRAMES.
-    static let fpsMeasurementWindowFrames: Int = 30
 
     // Stage 09: recovery.
     /// Consecutive HW failures before entering recovery. constants.md#HW_ERROR_THRESHOLD_CONSECUTIVE.

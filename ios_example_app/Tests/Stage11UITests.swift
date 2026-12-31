@@ -159,7 +159,7 @@ struct Stage11SliderDebouncerTests {
 /// Test stub for the **Phase-2 shrunk** `CalibrationEngineProtocol` (§2b).
 ///
 /// Records what the VM asks the engine for. Calibrate calls return canned
-/// `CalibrationResult`s; `currentProcessingParametersSnapshot()` returns
+/// `WhiteCalibrationResult`s; `currentProcessingParametersSnapshot()` returns
 /// whatever the test pre-set via `setProcessingSnapshot(_:)`.
 actor CalibrationEngineStub: CalibrationEngineProtocol {
     let canonicalSample: RgbSample
@@ -182,10 +182,10 @@ actor CalibrationEngineStub: CalibrationEngineProtocol {
 
     // MARK: - CalibrationEngineProtocol
 
-    func calibrateWhite(whitePoint: Bool) async throws -> CalibrationResult {
+    func calibrateWhitePatch(at samplePoint: CGPoint) async throws -> WhiteCalibrationResult {
         calibrateWBCount += 1
         // Record the .manual delta as the engine would after a real apply, and
-        // mimic enabling chroma (+ white point per the arg) on the snapshot.
+        // mimic enabling chroma and the white level on the snapshot.
         var delta = CameraSettings()
         delta.wbMode = .manual
         delta.wbGainR = 1.0
@@ -194,11 +194,15 @@ actor CalibrationEngineStub: CalibrationEngineProtocol {
         recordedDeltas.append(delta)
         var snap = processingSnapshot ?? .identity
         snap.wbChromaEnabled = true
-        snap.whitePointEnabled = whitePoint
+        snap.whitePointEnabled = true
         processingSnapshot = snap
-        return CalibrationResult(
-            before: canonicalSample, after: canonicalSample,
-            converged: true, iterations: 1)
+        return .calibrated(
+            WhiteCalibration(
+                gains: WhiteBalanceGains(red: 1, green: 1, blue: 1), chroma: RgbSample(r: 1, g: 1, b: 1),
+                level: 1, spot: canonicalSample, peak: canonicalSample.g, gainChanges: 1,
+                sample: CalibrationSample(
+                    region: CalibrationSample.region(around: samplePoint, in: Size(width: 100, height: 100)),
+                    imageSize: Size(width: 100, height: 100), firstTimestampNs: 0, lastTimestampNs: 0)))
     }
 
     func calibrateBlack() async throws -> BlackPointDebug {
@@ -239,16 +243,21 @@ actor CalibrationEngineStub: CalibrationEngineProtocol {
     func disableWhiteBalance() async {
         var snap = processingSnapshot ?? .identity
         snap.wbChromaEnabled = false
-        snap.whitePointEnabled = false  // level without chroma is invalid
         processingSnapshot = snap
     }
 
-    func clearWhiteBalance() async {
+    func clearWhiteBalance() async throws {
         var snap = processingSnapshot ?? .identity
         snap.wbChromaR = 1.0
         snap.wbChromaG = 1.0
         snap.wbChromaB = 1.0
         snap.wbChromaEnabled = false
+        processingSnapshot = snap
+    }
+
+    func clearWhiteLevel() async throws {
+        var snap = processingSnapshot ?? .identity
+        snap.whitePointLevel = 1.0
         snap.whitePointEnabled = false
         processingSnapshot = snap
     }
@@ -302,21 +311,21 @@ struct Stage11CalibrationVMTests {
         return deltas
     }
 
-    @Test("calibrateWB invokes engine.calibrateWhite and records a .manual delta")
+    @Test("calibrateWB invokes engine.calibrateWhitePatch and records a .manual delta")
     @MainActor
     func wbCalibrateInvokesEngineAndWritesManualDelta() async {
-        // Phase-2 §2b: VM is a thin caller. The stub's calibrateWhite()
+        // Phase-2 §2b: VM is a thin caller. The stub's calibrateWhitePatch(at:)
         // appends a `.manual` delta as a real engine apply would. The VM
         // doesn't drive the algorithm itself any more.
         let stub = CalibrationEngineStub(sample: RgbSample(r: 0.5, g: 0.5, b: 0.5))
         let processingVM = ProcessingViewModel(engine: CameraEngine(initialPhase: .active))
         let vm = CalibrationViewModel(engine: stub, processingVM: processingVM)
 
-        vm.calibrateWB()
+        vm.calibrateWB(at: CGPoint(x: 0.5, y: 0.5))
         let deltas = await awaitDeltas(stub, count: 1)
         let calibrateCount = await stub.calibrateWBCount
 
-        #expect(calibrateCount == 1, "engine.calibrateWhite should be called once; got \(calibrateCount)")
+        #expect(calibrateCount == 1, "engine.calibrateWhitePatch should be called once; got \(calibrateCount)")
         #expect(deltas.count == 1, "expected one .manual delta from the engine apply")
         #expect(deltas.last?.wbMode == .manual)
     }
@@ -328,7 +337,7 @@ struct Stage11CalibrationVMTests {
         let processingVM = ProcessingViewModel(engine: CameraEngine(initialPhase: .active))
         let vm = CalibrationViewModel(engine: stub, processingVM: processingVM)
 
-        vm.calibrateWB()
+        vm.calibrateWB(at: CGPoint(x: 0.5, y: 0.5))
         // Wait for the .manual write so we know the apply path completed.
         _ = await awaitDeltas(stub, count: 1)
         // The status should be .completed (or already auto-reverted to .idle

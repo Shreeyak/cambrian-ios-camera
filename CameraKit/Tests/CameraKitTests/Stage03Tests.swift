@@ -298,10 +298,9 @@ final class FakeCaptureDeviceProviding: CaptureDeviceProviding, @unchecked Senda
     ///
     /// Without it the camera confirms nothing, as when the real one misses its deadline.
     var confirmGains: (@Sendable (WhiteBalanceGains) async -> CMTime)?
-    /// Called when settings lock gains, which a calibration does once it has found them.
-    var didLockGains: (@Sendable () async -> Void)?
     /// Called before each answer to `isoRange`.
     var willReportISORange: (@Sendable () async -> Void)?
+    var isGlobalToneMappingEnabled = true
 
     init(grayWorld: WhiteBalanceGains = WhiteBalanceGains(red: 1, green: 1, blue: 1)) {
         self.grayWorld = grayWorld
@@ -339,10 +338,7 @@ final class FakeCaptureDeviceProviding: CaptureDeviceProviding, @unchecked Senda
     func setContinuousAutoExposure() async throws {}
     func setFocusModeLocked(lensPosition: Float) async throws { lastLockedLensPosition = lensPosition }
     func setContinuousAutoFocus() async throws {}
-    func setWhiteBalanceModeLocked(gains: WhiteBalanceGains) async throws {
-        set(gains)
-        await didLockGains?()
-    }
+    func setWhiteBalanceModeLocked(gains: WhiteBalanceGains) async throws { set(gains) }
     func setContinuousAutoWhiteBalance() async throws { set(grayWorld) }
     func setWhiteBalanceLocked() async throws {}
     func setWhiteBalanceModeLockedToPresetAwaitingApply(_ preset: WhiteBalancePreset) async -> CMTime { .invalid }

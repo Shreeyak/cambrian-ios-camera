@@ -13,11 +13,11 @@ import os
 @Suite("Stage 13 Calibration")
 struct Stage13CalibrationTests {
 
-    @Test("calibrateWhite throws .notOpen pre-open")
+    @Test("calibrateWhitePatch throws .notOpen pre-open")
     func calibrateWBThrowsNotOpenBeforeOpen() async {
         let engine = CameraEngine(initialPhase: .active)
         await #expect(throws: EngineError.self) {
-            _ = try await engine.calibrateWhite(whitePoint: true)
+            _ = try await engine.calibrateWhitePatch(at: CGPoint(x: 0.5, y: 0.5))
         }
     }
 
@@ -30,134 +30,39 @@ struct Stage13CalibrationTests {
     }
 }
 
-// MARK: - White calibration at a sample point
+// MARK: - White calibration of a patch
 
-@Suite("Calibration sample point")
-struct CalibrationSamplePointTests {
-    /// The crops the recorder uses, and one image that is not square.
-    static let sizes = [
-        Size(width: 1440, height: 1440), Size(width: 1080, height: 1080), Size(width: 540, height: 540),
-        Size(width: 512, height: 512), Size(width: 640, height: 480),
-    ]
-
-    @Test("patch sides of the recorder's crops", arguments: zip(sizes, [44, 33, 17, 16, 16]))
-    func side(size: Size, side: Int) {
-        let region = CalibrationSample.region(around: nil, in: size)
-        #expect(region.width == side)
-        #expect(region.height == side)
-    }
-
-    @Test("no point, and the middle point, read the patch that was read before points existed", arguments: sizes)
-    func centre(size: Size) {
-        let region = CalibrationSample.region(around: nil, in: size)
-        #expect(region.x == (size.width - region.width) / 2)
-        #expect(region.y == (size.height - region.height) / 2)
-        #expect(CalibrationSample.region(around: CGPoint(x: 0.5, y: 0.5), in: size) == region)
-    }
-
-    @Test("corners and points outside the image give the patch in that corner", arguments: sizes)
-    func corners(size: Size) {
-        let side = CalibrationSample.region(around: nil, in: size).width
-        let right = size.width - side
-        let bottom = size.height - side
-        for (x, y, left, top) in [
-            (0.0, 0.0, 0, 0), (1, 0, right, 0), (0, 1, 0, bottom), (1, 1, right, bottom),
-            (-3, 0.0, 0, 0), (7, 7, right, bottom),
-        ] {
-            let region = CalibrationSample.region(around: CGPoint(x: x, y: y), in: size)
-            #expect(region == Rect(x: left, y: top, width: side, height: side), "point \(x), \(y)")
-        }
-    }
-
-    @Test("away from the edges the patch is centred on the point", arguments: sizes)
-    func interior(size: Size) {
-        let region = CalibrationSample.region(around: CGPoint(x: 0.25, y: 0.75), in: size)
-        #expect(abs(Double(region.x) + Double(region.width) / 2 - 0.25 * Double(size.width)) <= 1)
-        #expect(abs(Double(region.y) + Double(region.height) / 2 - 0.75 * Double(size.height)) <= 1)
-    }
-
-    @Test("the reported fractions are those of the pixels")
-    func fractions() {
-        let sample = CalibrationSample(
-            region: Rect(x: 128, y: 384, width: 16, height: 16), imageSize: Size(width: 512, height: 512),
-            beforeTimestampNs: 1, afterTimestampNs: 2)
-        #expect(sample.normalizedRegion == CGRect(x: 0.25, y: 0.75, width: 0.03125, height: 0.03125))
-    }
-
-    @Test("a point that is not a number is refused")
-    func notANumber() async {
-        let engine = CameraEngine(initialPhase: .active)
-        #expect(await failure(of: engine, at: CGPoint(x: CGFloat.nan, y: 0.5)) == .invalidPoint)
-    }
-
-    /// Every sampled point of a cropped, mirrored frame, against the same square of the delivered image.
-    ///
-    /// The picture is a ramp along one axis, so a wrong place, a missing mirror and swapped
-    /// axes each change the value. The expected value is worked out from the source picture,
-    /// and the delivered BGRA image is averaged on the CPU as a second reference.
-    @Test("the sampler reads the square of the delivered image", arguments: [true, false])
-    func samplerReadsTheDeliveredSquare(rampsAlongX: Bool) async throws {
+@Suite("White calibration")
+struct WhiteCalibrationTests {
+    @Test("the GPU counts the patch of the delivered image, and leaves out full pixels")
+    func countsThePatch() async throws {
         let device = try #require(MTLCreateSystemDefaultDevice())
-        let capture = Size(width: 640, height: 480)
-        let crop = Rect(x: 100, y: 40, width: 400, height: 240)
+        let size = Size(width: 640, height: 480)
         let pipeline = try MetalPipeline(
-            device: device, captureSize: capture, outputSize: Size(width: crop.width, height: crop.height),
-            cropOrigin: (crop.x, crop.y), gateOpen: true, consumers: ConsumerRegistry())
+            device: device, captureSize: size, gateOpen: true, consumers: ConsumerRegistry())
         pipeline.setNaturalTapArmedForTest(true)
-        func luma(_ x: Int, _ y: Int) -> UInt8 {
-            UInt8(rampsAlongX ? x * 255 / (capture.width - 1) : y * 255 / (capture.height - 1))
-        }
-        try pipeline.renderFrame(sampleBuffer: frame(size: capture, timestampNs: 1000, luma: luma))
+        let grey = RgbSample(r: 0.5, g: 0.5, b: 0.5)
+        try pipeline.renderFrame(
+            sampleBuffer: frame(size: size, timestampNs: 1, left: grey, right: RgbSample(r: 1, g: 0.8, b: 0.8)))
         await finished(pipeline)
-
         let tap = try #require(pipeline.latestNaturalTap)
-        #expect(tap.timestampNs == 1000)
-        let delivered = try #require(pipeline.latestProcessedBufferForTest)
-        for x in [0, 0.2, 0.5, 0.8, 1] {
-            for y in [0, 0.3, 0.5, 0.7, 1] {
-                let region = CalibrationSample.region(
-                    around: CGPoint(x: x, y: y), in: Size(width: crop.width, height: crop.height))
-                let sampled = try await pipeline.samplePatch(region, of: tap)
-
-                var source = 0.0
-                for row in region.y..<(region.y + region.height) {
-                    for column in region.x..<(region.x + region.width) {
-                        // The delivered image is the crop, mirrored left to right.
-                        source += Double(luma(crop.x + crop.width - 1 - column, crop.y + row))
-                    }
-                }
-                source /= Double(region.width * region.height) * 255
-                let shown = try deliveredGreen(delivered, in: region)
-                // The ramp is symmetric within the square, so trimming its ends keeps the mean.
-                #expect(abs(sampled.g - source) < 0.004, "point \(x), \(y): \(sampled.g), source \(source)")
-                #expect(abs(sampled.g - shown) < 0.004, "point \(x), \(y): \(sampled.g), delivered \(shown)")
+        // The pipeline mirrors the picture, and the middle of the image straddles both colours.
+        for (x, share) in [(0.2, 1.0), (0.5, 0.5), (0.8, 0)] {
+            let region = CalibrationSample.region(around: CGPoint(x: x, y: 0.5), in: size)
+            let counted = try await pipeline.patchStatistics(region, of: tap)
+            #expect(counted.kept + counted.bright + counted.dark + counted.coloured == region.width * region.height)
+            // Between the two colours the chroma of the camera's picture is interpolated.
+            #expect(abs(counted.droppedShare - share) < 0.05, "x \(x): \(counted.droppedShare)")
+            if share < 1 {
+                let light = try #require(counted.meanLight)
+                #expect(abs(CalibrationCompute.linearToSrgb(light.g) - 0.5) < 0.01, "x \(x): \(light)")
+                let peak = try #require(LumaPeak(histogram: counted.luma))
+                #expect(abs(peak.value - 128) <= 2, "x \(x): \(peak)")
             }
         }
     }
 
-    /// A held tap keeps its pixels while later frames are rendered.
-    @Test("a tap that is held is not overwritten by later frames")
-    func heldTapKeepsItsPixels() async throws {
-        let device = try #require(MTLCreateSystemDefaultDevice())
-        let size = Size(width: 256, height: 256)
-        let pipeline = try MetalPipeline(
-            device: device, captureSize: size, gateOpen: true, consumers: ConsumerRegistry())
-        pipeline.setNaturalTapArmedForTest(true)
-        try pipeline.renderFrame(sampleBuffer: frame(size: size, timestampNs: 1) { _, _ in 200 })
-        await finished(pipeline)
-        let held = try #require(pipeline.latestNaturalTap)
-        for index in 2..<20 {
-            try pipeline.renderFrame(sampleBuffer: frame(size: size, timestampNs: Int64(index)) { _, _ in 20 })
-            await finished(pipeline)
-        }
-        let region = CalibrationSample.region(around: nil, in: size)
-        let old = try await pipeline.samplePatch(region, of: held)
-        let new = try await pipeline.samplePatch(region, of: try #require(pipeline.latestNaturalTap))
-        #expect(abs(old.g - 200.0 / 255) < 0.003)
-        #expect(abs(new.g - 20.0 / 255) < 0.003)
-    }
-
-    @Test("without a new frame, calibration fails instead of reading the frame it holds")
+    @Test("without a new frame, calibration is refused instead of reading the frame it holds")
     func refusesAnOldFrame() async throws {
         let engine = CameraEngine(initialPhase: .active)
         try await engine._installPipelineForTest(captureSize: Size(width: 256, height: 256))
@@ -166,83 +71,305 @@ struct CalibrationSamplePointTests {
             pool: pipeline.naturalPoolForTest, width: 256, height: 256)
         try fillBufferUniform(buffer, r: 0.8, g: 0.8, b: 0.8, a: 1)
         pipeline.setLatestNaturalForTest(texture: texture)
-        #expect(await failure(of: engine, at: CGPoint(x: 0.2, y: 0.2)) == .noFreshFrame)
+        #expect(await refusal(of: engine, at: CGPoint(x: 0.2, y: 0.2)) == .noNewPicture)
     }
 
-    @Test("the gain steps used at a sample point reach neutral from a strong cast")
-    func gainStepsReachNeutral() {
-        // A display value is the linear light, scaled by the gain, to the power 1/2.2.
-        let light = (r: 0.10, g: 0.25, b: 0.16)
-        var gains = WhiteBalanceGains(red: 1, green: 1, blue: 2)
-        func seen(_ gains: WhiteBalanceGains) -> RgbSample {
-            RgbSample(
-                r: pow(light.r * Double(gains.red), 1 / 2.2), g: pow(light.g * Double(gains.green), 1 / 2.2),
-                b: pow(light.b * Double(gains.blue), 1 / 2.2))
+    @Test("a point that is not a number is not accepted")
+    func pointNotFinite() async {
+        let engine = CameraEngine(initialPhase: .active)
+        await #expect(throws: EngineError.self) {
+            _ = try await engine.calibrateWhitePatch(at: CGPoint(x: CGFloat.nan, y: 0.5))
         }
-        var steps = 1
-        while steps < Constants.wbPatchMaxIterations, !CalibrationCompute.isNearlyNeutral(seen(gains)) {
-            gains = CalibrationCompute.grayWorldGains(sample: seen(gains), current: gains, maxGain: 4)
-            steps += 1
+    }
+
+    @Test("the camera gets four frames to confirm new gains, and at least 400 ms")
+    func applyDeadline() {
+        for (fps, milliseconds) in [(60, 400), (30, 400), (10, 400), (5, 800), (1, 4000)] {
+            let deadline = CameraWait.whiteBalance(frame: CameraWait.frame(fps: fps))
+            #expect(abs(deadline / .milliseconds(1) - Double(milliseconds)) < 0.001, "\(fps) fps: \(deadline)")
         }
-        #expect(CalibrationCompute.isNearlyNeutral(seen(gains)), "\(steps) steps, \(gains)")
+        #expect(CameraWait.whiteBalance(frame: .zero) == .milliseconds(400))
     }
 
     // MARK: With a simulated camera
 
     /// Light of the left and the right half of the simulated scene, before the gains.
     private static let left = (r: 0.30, g: 0.40, b: 0.20)
-    private static let right = (r: 0.15, g: 0.45, b: 0.30)
+    private static let right = (r: 0.24, g: 0.40, b: 0.25)
 
     /// Each half needs other gains, so a sample of the wrong half, of an old frame or of the
     /// corrected picture gives other numbers than the ones worked out here from the light.
     @Test(
-        "each half of the scene is sampled where it was tapped and gets its own gains",
-        arguments: [(0.2, 43, left), (0.8, 196, right)])
+        "each half of the scene is measured where it was tapped and gets its own values",
+        .timeLimit(.minutes(1)), arguments: [(0.2, 25, left), (0.8, 179, right)])
     func calibratesOnTheTappedHalf(x: Double, regionX: Int, light: (r: Double, g: Double, b: Double)) async throws {
         try await withSimulatedCamera { engine, camera in
-            let result = try await engine.calibrateWhite(at: CGPoint(x: x, y: 0.5))
-            let sample = try #require(result.sample)
-            #expect(sample.region == Rect(x: regionX, y: 120, width: 16, height: 16))
-            #expect(sample.imageSize == Size(width: 256, height: 256))
-            #expect(sample.beforeTimestampNs < sample.afterTimestampNs)
+            let result = try await calibrate(engine, at: CGPoint(x: x, y: 0.5))
+            #expect(result.sample.region == Rect(x: regionX, y: 102, width: 51, height: 51))
+            #expect(result.sample.imageSize == Size(width: 256, height: 256))
+            #expect(result.sample.lastTimestampNs - result.sample.firstTimestampNs >= PatchSamples.windowNs)
 
-            func expectClose(_ sampled: RgbSample, _ gains: WhiteBalanceGains, _ what: String) {
-                let expected = Self.seen(light, gains, level: 1)
-                // 8-bit brightness and chroma can move a channel by about two levels.
-                let isClose =
-                    abs(sampled.r - expected.r) < 0.01 && abs(sampled.g - expected.g) < 0.01
-                    && abs(sampled.b - expected.b) < 0.01
-                #expect(isClose, "\(what): \(sampled), expected \(expected)")
-            }
             let gains = camera.currentDeviceWBGains
-            expectClose(result.before, camera.grayWorld, "before")
-            expectClose(result.after, gains, "after")
+            #expect(result.gains == gains)
+            #expect((1...2).contains(result.gainChanges))
+            expectGrey(light, at: gains)
 
-            // Grey needs light times gain to be equal; 2% of display brightness is 4.5% of light.
-            #expect(result.converged)
-            #expect(abs(Double(gains.red / gains.green) / (light.g / light.r) - 1) < 0.06, "\(gains)")
-            #expect(abs(Double(gains.blue / gains.green) / (light.g / light.b) - 1) < 0.06, "\(gains)")
+            // 8-bit brightness and chroma can move a channel by about two levels.
+            let expected = Self.seen(light, gains, level: 1)
+            #expect(abs(result.spot.r - expected.r) < 0.01, "\(result.spot), expected \(expected)")
+            #expect(abs(result.spot.g - expected.g) < 0.01, "\(result.spot), expected \(expected)")
+            #expect(abs(result.spot.b - expected.b) < 0.01, "\(result.spot), expected \(expected)")
+            #expect(abs(result.peak - expected.g) < 0.02, "\(result.peak), expected \(expected.g)")
+            #expect(abs(result.level - WhiteLevelSearch.level(lifting: result.peak)) < 1e-9)
+
+            let state = try await engine.whiteBalanceSnapshot()
+            #expect(state.chroma == result.chroma && state.whitePointLevel == result.level)
+            #expect(state.isCalibrated && state.isChromaEnabled && state.isWhitePointEnabled)
+            #expect(await engine.currentSettingsSnapshot()?.wbMode == .manual)
         }
     }
+
+    /// Grey needs light times gain to be equal; 4% of display brightness is 9% of light.
+    private func expectGrey(_ light: (r: Double, g: Double, b: Double), at gains: WhiteBalanceGains) {
+        #expect(abs(Double(gains.red / gains.green) / (light.g / light.r) - 1) < 0.09, "\(gains)")
+        #expect(abs(Double(gains.blue / gains.green) / (light.g / light.b) - 1) < 0.09, "\(gains)")
+    }
+
+    @Test("a second calibration starts from the automatic gains of before the first", .timeLimit(.minutes(1)))
+    func startsFromAutomaticGains() async throws {
+        let scene = OSAllocatedUnfairLock(initialState: Scene())
+        try await withSimulatedCamera(scene) { engine, camera in
+            _ = try await calibrate(engine, at: CGPoint(x: 0.2, y: 0.5))
+            scene.withLock { $0.lockedGains = [] }
+            _ = try await calibrate(engine, at: CGPoint(x: 0.8, y: 0.5))
+            #expect(scene.withLock { $0.lockedGains.first } == camera.grayWorld)
+        }
+    }
+
+    /// At 30 fps a lamp on 50 Hz mains repeats its light every third frame, and can leave one or two of them dark.
+    @Test(
+        "a flickering lamp does not mislead the gains", .timeLimit(.minutes(1)),
+        arguments: [[0.3, 0.9, 1], [0, 0.9, 1], [0, 0, 1]])
+    func flickeringLamp(flicker: [Double]) async throws {
+        let scene = OSAllocatedUnfairLock(initialState: Scene())
+        scene.withLock {
+            $0.flicker = flicker
+            // Slow enough for the engine to see every frame.
+            $0.frameInterval = .milliseconds(20)
+        }
+        try await withSimulatedCamera(scene) { engine, camera in
+            _ = try await calibrate(engine, at: CGPoint(x: 0.2, y: 0.5))
+            expectGrey(Self.left, at: camera.currentDeviceWBGains)
+        }
+    }
+
+    /// Refused patches: the light of the patch, and the brightness of the lamp.
+    ///
+    /// The last is dim but not too dark for the gains, so it is refused for its level after they have changed.
+    private static let unsuitable:
+        [(reason: WhiteCalibrationRefusal.Code, light: (r: Double, g: Double, b: Double), level: Double)] = [
+            (.coloured, (r: 0.60, g: 0.03, b: 0.02), 1), (.tooDark, left, 0.01), (.tooBright, left, 1000),
+            (.tooDark, left, 0.2),
+        ]
+
+    @Test(
+        "a refused patch leaves the white balance and the level as they were", .timeLimit(.minutes(1)),
+        arguments: unsuitable, [false, true])
+    func refuses(
+        patch: (reason: WhiteCalibrationRefusal.Code, light: (r: Double, g: Double, b: Double), level: Double),
+        isLocked: Bool
+    ) async throws {
+        let scene = OSAllocatedUnfairLock(initialState: Scene())
+        try await withSimulatedCamera(scene) { engine, camera in
+            if isLocked { _ = try await calibrate(engine, at: CGPoint(x: 0.2, y: 0.5)) }
+            let state = try await engine.whiteBalanceSnapshot()
+            let processing = await engine.currentProcessingParametersSnapshot()
+            let gains = camera.currentDeviceWBGains
+            scene.withLock {
+                $0.right = patch.light
+                $0.light = patch.level
+            }
+
+            #expect(await refusal(of: engine, at: CGPoint(x: 0.8, y: 0.5)) == patch.reason)
+            #expect(camera.currentDeviceWBGains == gains)
+            #expect(try await engine.whiteBalanceSnapshot() == state)
+            #expect(await engine.currentProcessingParametersSnapshot() == processing)
+            #expect(await engine.currentSettingsSnapshot()?.wbMode == (isLocked ? .manual : .auto))
+        }
+    }
+
+    @Test(
+        "cancelling the task brings back the gains, the mode and the correction", .timeLimit(.minutes(1)),
+        arguments: [false, true])
+    func cancelledByItsTask(isLocked: Bool) async throws {
+        let scene = OSAllocatedUnfairLock(initialState: Scene())
+        try await withSimulatedCamera(scene) { engine, camera in
+            if isLocked { _ = try await calibrate(engine, at: CGPoint(x: 0.2, y: 0.5)) }
+            let state = try await engine.whiteBalanceSnapshot()
+            let gains = camera.currentDeviceWBGains
+
+            let running = Task { try await engine.calibrateWhitePatch(at: CGPoint(x: 0.8, y: 0.5)) }
+            while camera.currentDeviceWBGains == gains { try await Task.sleep(for: .milliseconds(1)) }
+            running.cancel()
+            await #expect(throws: CancellationError.self) { _ = try await running.value }
+
+            // Automatic white balance has to start from the gains that it had reached.
+            #expect(scene.withLock { $0.lockedGains.last } == gains)
+            #expect(camera.currentDeviceWBGains == gains)
+            #expect(try await engine.whiteBalanceSnapshot() == state)
+            #expect(await engine.currentSettingsSnapshot()?.wbMode == (isLocked ? .manual : .auto))
+            // The engine takes the next call.
+            _ = try await calibrate(engine, at: CGPoint(x: 0.8, y: 0.5))
+        }
+    }
+
+    @Test("a change of other settings during a calibration keeps the gains on trial", .timeLimit(.minutes(1)))
+    func otherSettingsDuringACalibration() async throws {
+        try await withSimulatedCamera { engine, camera in
+            let running = Task { try await calibrate(engine, at: CGPoint(x: 0.2, y: 0.5)) }
+            while camera.currentDeviceWBGains == camera.grayWorld { try await Task.sleep(for: .milliseconds(1)) }
+            try await engine.updateSettings(CameraSettings(focusMode: .auto))
+            #expect(camera.currentDeviceWBGains != camera.grayWorld)
+            _ = try await running.value
+            expectGrey(Self.left, at: camera.currentDeviceWBGains)
+        }
+    }
+
+    /// The request is merged at the first gains and reaches the camera after the last ones.
+    @Test("a slow change of other settings does not bring back gains from the trial", .timeLimit(.minutes(1)))
+    func slowSettingsDuringACalibration() async throws {
+        let scene = OSAllocatedUnfairLock(initialState: Scene())
+        try await withSimulatedCamera(scene) { engine, camera in
+            let hold = Hold()
+            camera.willReportISORange = { await hold.passFirstCallWhenReleased() }
+            let running = Task { try await calibrate(engine, at: CGPoint(x: 0.2, y: 0.5)) }
+            while scene.withLock({ $0.lockedGains.isEmpty }) { try await Task.sleep(for: .milliseconds(1)) }
+            let updating = Task { try await engine.updateSettings(CameraSettings(focusMode: .auto)) }
+            await hold.reached()
+            let result = try await running.value
+            hold.release()
+            try await updating.value
+
+            #expect(result.gains != camera.grayWorld)
+            #expect(camera.currentDeviceWBGains == result.gains)
+            #expect(try await engine.whiteBalanceSnapshot().gains == result.gains)
+            #expect(await engine.currentSettingsSnapshot()?.focusMode == .auto)
+        }
+    }
+
+    // MARK: Closing
+
+    @Test("a calibration and its automatic gains outlast a close", .timeLimit(.minutes(1)))
+    func closeKeepsACalibration() async throws {
+        try await withSimulatedCamera { engine, camera in
+            _ = try await calibrate(engine, at: CGPoint(x: 0.2, y: 0.5))
+            let state = try await engine.whiteBalanceSnapshot()
+            await engine.close()
+            try await reopen(engine, camera)
+            #expect(state.automaticGains == camera.grayWorld)
+            #expect(try await engine.whiteBalanceSnapshot() == state)
+        }
+    }
+
+    @Test("a close during a calibration returns with the previous white balance in place", .timeLimit(.minutes(1)))
+    func closeDuringACalibration() async throws {
+        try await withSimulatedCamera { engine, camera in
+            _ = try await calibrate(engine, at: CGPoint(x: 0.2, y: 0.5))
+            let state = try await engine.whiteBalanceSnapshot()
+            let gains = camera.currentDeviceWBGains
+            let running = Task { try await engine.calibrateWhitePatch(at: CGPoint(x: 0.8, y: 0.5)) }
+            while camera.currentDeviceWBGains == gains { try await Task.sleep(for: .milliseconds(1)) }
+            await engine.close()
+            try await reopen(engine, camera)
+            #expect(try await engine.whiteBalanceSnapshot() == state)
+            await #expect(throws: CancellationError.self) { _ = try await running.value }
+        }
+    }
+
+    /// What `open()` does, without the real camera.
+    private func reopen(_ engine: CameraEngine, _ camera: FakeCaptureDeviceProviding) async throws {
+        try await engine._installPipelineForTest(captureSize: Size(width: 256, height: 256), camera: camera)
+        await engine._markOpenForTest()
+    }
+
+    // MARK: Clearing
+
+    @Test("while the camera is closed, clearing the balance also clears the remembered lock", .timeLimit(.minutes(1)))
+    func clearingWhenClosed() async throws {
+        try await withSimulatedCamera { engine, camera in
+            let result = try await calibrate(engine, at: CGPoint(x: 0.2, y: 0.5))
+            await engine.close()
+            try await engine.clearWhiteBalance()
+            #expect(await engine.currentSettingsSnapshot()?.wbMode == .auto)
+            try await reopen(engine, camera)
+            let state = try await engine.whiteBalanceSnapshot()
+            #expect(state.gains == nil && !state.isCalibrated && !state.isChromaEnabled)
+            #expect(state.whitePointLevel == result.level && state.isWhitePointEnabled)
+        }
+    }
+
+    @Test("during a clear, no calibration starts", .timeLimit(.minutes(1)))
+    func nothingInterruptsAClear() async throws {
+        try await withSimulatedCamera { engine, camera in
+            _ = try await calibrate(engine, at: CGPoint(x: 0.2, y: 0.5))
+            let hold = Hold()
+            camera.willReportISORange = { await hold.passFirstCallWhenReleased() }
+            let clearing = Task { try await engine.clearWhiteBalance() }
+            await hold.reached()
+            do {
+                _ = try await engine.calibrateWhitePatch(at: CGPoint(x: 0.8, y: 0.5))
+                Issue.record("accepted")
+            } catch EngineError.calibrationInProgress {}
+            hold.release()
+            try await clearing.value
+            #expect(try await engine.whiteBalanceSnapshot().gains == nil)
+        }
+    }
+
+    @Test("the balance and the level clear separately", .timeLimit(.minutes(1)))
+    func clearingSeparately() async throws {
+        try await withSimulatedCamera { engine, camera in
+            let first = try await calibrate(engine, at: CGPoint(x: 0.2, y: 0.5))
+            try await engine.clearWhiteLevel()
+            var state = try await engine.whiteBalanceSnapshot()
+            #expect(state.whitePointLevel == 1 && !state.isWhitePointEnabled)
+            #expect(state.chroma == first.chroma && state.isChromaEnabled && state.gains == first.gains)
+            await #expect(throws: EngineError.self) { try await engine.enableWhitePoint() }
+
+            let second = try await calibrate(engine, at: CGPoint(x: 0.2, y: 0.5))
+            try await engine.clearWhiteBalance()
+            state = try await engine.whiteBalanceSnapshot()
+            #expect(state.gains == nil && !state.isChromaEnabled)
+            #expect(state.chroma == RgbSample(r: 1, g: 1, b: 1))
+            #expect(state.whitePointLevel == second.level && state.isWhitePointEnabled)
+            #expect(camera.currentDeviceWBGains == camera.grayWorld)
+            #expect(await engine.currentSettingsSnapshot()?.wbMode == .auto)
+            await #expect(throws: EngineError.self) { try await engine.enableWhiteBalance() }
+        }
+    }
+
+    // MARK: Restoring
 
     @Test("during a restore, no other call reads or writes the white balance", .timeLimit(.minutes(1)))
     func nothingInterruptsARestore() async throws {
         let scene = OSAllocatedUnfairLock(initialState: Scene())
         try await withSimulatedCamera(scene) { engine, camera in
-            _ = try await engine.calibrateWhite(at: CGPoint(x: 0.2, y: 0.5))
+            _ = try await calibrate(engine, at: CGPoint(x: 0.2, y: 0.5))
             let state = try await engine.whiteBalanceSnapshot()
             let gains = camera.currentDeviceWBGains
-            _ = try await engine.calibrateWhite(at: CGPoint(x: 0.8, y: 0.5))
+            _ = try await calibrate(engine, at: CGPoint(x: 0.8, y: 0.5))
 
             scene.withLock { $0.holdsConfirmation = true }
             let restoring = Task { try await engine.restoreWhiteBalance(state) }
             while !scene.withLock({ $0.isConfirming }) { try await Task.sleep(for: .milliseconds(1)) }
             let calls: [(String, () async throws -> Void)] = [
-                ("calibrateWhite", { _ = try await engine.calibrateWhite(at: CGPoint(x: 0.8, y: 0.5)) }),
+                ("calibrateWhitePatch", { _ = try await engine.calibrateWhitePatch(at: CGPoint(x: 0.5, y: 0.5)) }),
                 ("calibrateBlack", { _ = try await engine.calibrateBlack() }),
                 ("snapshot", { _ = try await engine.whiteBalanceSnapshot() }),
                 ("restore", { try await engine.restoreWhiteBalance(state) }),
                 ("updateSettings", { try await engine.updateSettings(CameraSettings(wbMode: .auto)) }),
+                ("clearWhiteBalance", { try await engine.clearWhiteBalance() }),
+                ("clearWhiteLevel", { try await engine.clearWhiteLevel() }),
             ]
             for (name, call) in calls {
                 do {
@@ -258,21 +385,25 @@ struct CalibrationSamplePointTests {
             try await restoring.value
             #expect(camera.currentDeviceWBGains == gains)
             #expect(try await engine.whiteBalanceSnapshot() == state)
-            _ = try await engine.calibrateWhite(at: CGPoint(x: 0.8, y: 0.5))
+            _ = try await calibrate(engine, at: CGPoint(x: 0.8, y: 0.5))
         }
     }
 
-    @Test("a calibration whose factors are all 1 can be switched off and on again")
+    @Test("a calibration whose factors are all 1 can be switched off and on again", .timeLimit(.minutes(1)))
     func neutralCalibrationCountsAsCalibrated() async throws {
         try await withSimulatedCamera { engine, _ in
+            var leveled = ProcessingParameters.identity
+            leveled.whitePointLevel = 1.2
             func snapshot(isCalibrated: Bool) -> WhiteBalanceSnapshot {
                 WhiteBalanceSnapshot(
-                    gains: WhiteBalanceGains(red: 1.5, green: 1, blue: 2), processing: .identity,
-                    isCalibrated: isCalibrated)
+                    gains: WhiteBalanceGains(red: 1.5, green: 1, blue: 2), processing: leveled,
+                    isCalibrated: isCalibrated, automaticGains: nil)
             }
             try await engine.restoreWhiteBalance(snapshot(isCalibrated: true))
             // Another processing value must not take the calibration away.
-            await engine.setProcessingParams(ProcessingParameters(brightness: 0.1))
+            var other = leveled
+            other.brightness = 0.1
+            await engine.setProcessingParams(other)
             await engine.disableWhiteBalance()
             try await engine.enableWhiteBalance()
             try await engine.enableWhitePoint()
@@ -280,39 +411,33 @@ struct CalibrationSamplePointTests {
 
             try await engine.restoreWhiteBalance(snapshot(isCalibrated: false))
             await #expect(throws: EngineError.self) { try await engine.enableWhiteBalance() }
-
-            _ = try await engine.calibrateWhite(at: CGPoint(x: 0.2, y: 0.5))
-            await engine.disableWhiteBalance()
-            try await engine.enableWhiteBalance()
-            await engine.clearWhiteBalance()
-            await #expect(throws: EngineError.self) { try await engine.enableWhiteBalance() }
         }
     }
 
-    @Test("after automatic white balance, a calibration comes back by locking and enabling both parts")
+    @Test("after automatic white balance, a calibration comes back by locking and enabling", .timeLimit(.minutes(1)))
     func relockingNeedsEnabling() async throws {
         try await withSimulatedCamera { engine, camera in
-            _ = try await engine.calibrateWhite(at: CGPoint(x: 0.2, y: 0.5))
-            let state = try await engine.whiteBalanceSnapshot()
-            let gains = camera.currentDeviceWBGains
+            let result = try await calibrate(engine, at: CGPoint(x: 0.2, y: 0.5))
 
             try await engine.updateSettings(CameraSettings(wbMode: .auto))
             #expect(camera.currentDeviceWBGains == camera.grayWorld)
             try await engine.updateSettings(CameraSettings(wbMode: .manual))
-            #expect(camera.currentDeviceWBGains == gains)
+            #expect(camera.currentDeviceWBGains == result.gains)
             #expect(await engine.currentProcessingParametersSnapshot()?.wbChromaEnabled == false)
-            #expect(await engine.currentProcessingParametersSnapshot()?.whitePointEnabled == false)
+            // The level does not depend on the white balance.
+            #expect(await engine.currentProcessingParametersSnapshot()?.whitePointEnabled == true)
 
             try await engine.enableWhiteBalance()
-            try await engine.enableWhitePoint()
-            #expect(try await engine.whiteBalanceSnapshot() == state)
+            let state = try await engine.whiteBalanceSnapshot()
+            #expect(state.gains == result.gains && state.chroma == result.chroma)
+            #expect(state.whitePointLevel == result.level && state.isChromaEnabled)
         }
     }
 
-    @Test("cancelling brings back the calibration that was in force")
+    @Test("cancelling brings back the calibration that was in force", .timeLimit(.minutes(1)))
     func restoresACalibration() async throws {
         try await withSimulatedCamera { engine, camera in
-            _ = try await engine.calibrateWhite(at: CGPoint(x: 0.2, y: 0.5))
+            _ = try await calibrate(engine, at: CGPoint(x: 0.2, y: 0.5))
             // Processing that has nothing to do with white balance must survive the restore.
             var processing = try #require(await engine.currentProcessingParametersSnapshot())
             processing.brightness = 0.1
@@ -320,7 +445,7 @@ struct CalibrationSamplePointTests {
             let state = try await engine.whiteBalanceSnapshot()
             let gains = camera.currentDeviceWBGains
 
-            _ = try await engine.calibrateWhite(at: CGPoint(x: 0.8, y: 0.5))
+            _ = try await calibrate(engine, at: CGPoint(x: 0.8, y: 0.5))
             #expect(camera.currentDeviceWBGains != gains)
             #expect(try await engine.whiteBalanceSnapshot() != state)
 
@@ -332,12 +457,12 @@ struct CalibrationSamplePointTests {
         }
     }
 
-    @Test("cancelling the first calibration returns to automatic white balance without a correction")
+    @Test("cancelling the first calibration returns to automatic white balance", .timeLimit(.minutes(1)))
     func restoresAutomaticWhiteBalance() async throws {
         try await withSimulatedCamera { engine, camera in
             let state = try await engine.whiteBalanceSnapshot()
             #expect(state.gains == nil)
-            _ = try await engine.calibrateWhite(at: CGPoint(x: 0.8, y: 0.5))
+            _ = try await calibrate(engine, at: CGPoint(x: 0.8, y: 0.5))
             try await engine.restoreWhiteBalance(state)
             #expect(await engine.currentSettingsSnapshot()?.wbMode == .auto)
             #expect(await engine.currentProcessingParametersSnapshot()?.wbChromaEnabled == false)
@@ -347,77 +472,27 @@ struct CalibrationSamplePointTests {
         }
     }
 
-    @Test(
-        "a black or clipped patch is calibrated with legal gains and a finite correction, and can be undone",
-        arguments: [0, 0.0001, 0.01, 3, 1000])
-    func acceptsAnyBrightness(light: Double) async throws {
-        let scene = OSAllocatedUnfairLock(initialState: Scene())
-        try await withSimulatedCamera(scene) { engine, camera in
-            _ = try await engine.calibrateWhite(at: CGPoint(x: 0.2, y: 0.5))
-            let state = try await engine.whiteBalanceSnapshot()
-            let gains = camera.currentDeviceWBGains
-            scene.withLock { $0.light = light }
-
-            for point in [CGPoint(x: 0.8, y: 0.5), nil] {
-                _ = try await engine.calibrateWhite(at: point)
-                let set = camera.currentDeviceWBGains
-                let maxGain = camera.maxWhiteBalanceGain
-                #expect([set.red, set.green, set.blue].allSatisfy { (1...maxGain).contains($0) }, "\(set)")
-                let correction = try await engine.whiteBalanceSnapshot()
-                let factors = [
-                    correction.chroma.r, correction.chroma.g, correction.chroma.b, correction.whitePointLevel,
-                ]
-                #expect(factors.allSatisfy { $0.isFinite && $0 > 0 }, "\(factors)")
-            }
-
-            try await engine.restoreWhiteBalance(state)
-            #expect(camera.currentDeviceWBGains == gains)
-            #expect(try await engine.whiteBalanceSnapshot() == state)
-        }
-    }
-
-    @Test("the gains and the correction of any sample are legal, also with channels at 0 or 1")
-    func extremeSamples() {
-        let values = [0, 1e-6, 0.02, 0.5, 1]
-        for red in values {
-            for green in values {
-                for blue in values {
-                    let sample = RgbSample(r: red, g: green, b: blue)
-                    var gains = WhiteBalanceGains(red: 1.5, green: 1, blue: 1.8)
-                    for _ in 0..<Constants.wbPatchMaxIterations {
-                        gains = CalibrationCompute.grayWorldGains(sample: sample, current: gains, maxGain: 4)
-                        #expect([gains.red, gains.green, gains.blue].allSatisfy { (1...4).contains($0) })
-                    }
-                    let residual = CalibrationCompute.whiteBalanceResidual(whiteSample: sample)
-                    let factors = [residual.chroma.r, residual.chroma.g, residual.chroma.b].map { $0 * residual.level }
-                    // The largest is the white target divided by the floor of 0.0001.
-                    #expect(factors.allSatisfy { $0 > 0 && $0 < 10_000 }, "\(sample): \(factors)")
-                }
-            }
-        }
-    }
-
-    @Test("one snapshot undoes two calibrations, and one that failed after another")
+    @Test("one snapshot undoes two calibrations, and one that was refused after another", .timeLimit(.minutes(1)))
     func restoresAcrossSeveralCalibrations() async throws {
         let scene = OSAllocatedUnfairLock(initialState: Scene())
         try await withSimulatedCamera(scene) { engine, camera in
-            _ = try await engine.calibrateWhite(at: CGPoint(x: 0.5, y: 0.5))
+            _ = try await calibrate(engine, at: CGPoint(x: 0.5, y: 0.5))
             let armed = try await engine.whiteBalanceSnapshot()
             let gains = camera.currentDeviceWBGains
 
-            _ = try await engine.calibrateWhite(at: CGPoint(x: 0.2, y: 0.5))
-            _ = try await engine.calibrateWhite(at: CGPoint(x: 0.8, y: 0.5))
+            _ = try await calibrate(engine, at: CGPoint(x: 0.2, y: 0.5))
+            _ = try await calibrate(engine, at: CGPoint(x: 0.8, y: 0.5))
             try await engine.restoreWhiteBalance(armed)
             #expect(camera.currentDeviceWBGains == gains)
             #expect(try await engine.whiteBalanceSnapshot() == armed)
 
-            _ = try await engine.calibrateWhite(at: CGPoint(x: 0.2, y: 0.5))
+            _ = try await calibrate(engine, at: CGPoint(x: 0.2, y: 0.5))
             let unconfirmed = try await engine.whiteBalanceSnapshot()
             let unconfirmedGains = camera.currentDeviceWBGains
-            // The calibration gets its first frame, sets new gains, and then waits in vain.
+            // The calibration gets its first frame, sets other gains, and then waits in vain.
             scene.withLock { $0.onlyWithGains = unconfirmedGains }
-            #expect(await failure(of: engine, at: CGPoint(x: 0.8, y: 0.5)) == .noFreshFrame)
-            // The failed call goes back one step only; the kept snapshot goes back to the start.
+            #expect(await refusal(of: engine, at: CGPoint(x: 0.8, y: 0.5)) == .noNewPicture)
+            // The refused call goes back one step only; the kept snapshot goes back to the start.
             #expect(camera.currentDeviceWBGains == unconfirmedGains)
             #expect(try await engine.whiteBalanceSnapshot() == unconfirmed)
             try await engine.restoreWhiteBalance(armed)
@@ -426,12 +501,12 @@ struct CalibrationSamplePointTests {
         }
     }
 
-    @Test("during a calibration, reading and restoring the white balance are refused")
+    @Test("during a calibration, reading and restoring the white balance are refused", .timeLimit(.minutes(1)))
     func noRestoreDuringACalibration() async throws {
         try await withSimulatedCamera { engine, _ in
             let state = try await engine.whiteBalanceSnapshot()
-            let running = Task { try await engine.calibrateWhite(at: CGPoint(x: 0.2, y: 0.5)) }
-            // The calibration needs several frames, 5 ms apart.
+            let running = Task { try await calibrate(engine, at: CGPoint(x: 0.2, y: 0.5)) }
+            // The calibration needs many frames, 5 ms apart.
             try await Task.sleep(for: .milliseconds(10))
             for call in [
                 { _ = try await engine.whiteBalanceSnapshot() }, { try await engine.restoreWhiteBalance(state) },
@@ -452,51 +527,79 @@ struct CalibrationSamplePointTests {
     func recoveryDuringACalibration() async throws {
         let scene = OSAllocatedUnfairLock(initialState: Scene())
         try await withSimulatedCamera(scene) { engine, camera in
-            _ = try await engine.calibrateWhite(at: CGPoint(x: 0.2, y: 0.5))
+            _ = try await calibrate(engine, at: CGPoint(x: 0.2, y: 0.5))
             let settings = await engine.currentSettingsSnapshot()
             let processing = await engine.currentProcessingParametersSnapshot()
 
-            // The second calibration locks its gains and then waits for a frame in vain.
-            let hasLocked = OSAllocatedUnfairLock(initialState: false)
-            camera.didLockGains = {
-                scene.withLock { $0.onlyWithGains = WhiteBalanceGains(red: 0, green: 0, blue: 0) }
-                // Lets a frame that is already being rendered finish.
-                try? await Task.sleep(for: .milliseconds(50))
-                hasLocked.withLock { $0 = true }
-            }
-            let calibrating = Task { try await engine.calibrateWhite(at: CGPoint(x: 0.8, y: 0.5)) }
-            while !hasLocked.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(1)) }
-            while await engine.currentSettingsSnapshot() == settings {
-                try await Task.sleep(for: .milliseconds(1))
-            }
+            // The second calibration tries other gains and then waits for a frame in vain.
+            let gains = camera.currentDeviceWBGains
+            let running = Task { try await engine.calibrateWhitePatch(at: CGPoint(x: 0.8, y: 0.5)) }
+            while camera.currentDeviceWBGains == gains { try await Task.sleep(for: .milliseconds(1)) }
+            scene.withLock { $0.onlyWithGains = WhiteBalanceGains(red: 0, green: 0, blue: 0) }
+            #expect(await engine.currentSettingsSnapshot() != settings)
             await engine._teardownForRecoveryForTest()
-            await #expect(throws: (any Error).self) { _ = try await calibrating.value }
+            if case .calibrated = try? await running.value { Issue.record("calibrated without a camera") }
 
             #expect(await engine.currentSettingsSnapshot() == settings)
             #expect(await engine.currentProcessingParametersSnapshot() == processing)
         }
     }
 
-    /// The cause of a calibration that is expected to fail.
-    private func failure(of engine: CameraEngine, at point: CGPoint) async -> WhiteBalanceCalibrationFailure? {
+    /// The values of a calibration that is expected to succeed.
+    private func calibrate(_ engine: CameraEngine, at point: CGPoint) async throws -> WhiteCalibration {
+        switch try await engine.calibrateWhitePatch(at: point) {
+        case .calibrated(let calibration): return calibration
+        case .refused(let refusal): throw refusal
+        }
+    }
+
+    /// The reason of a calibration that is expected to be refused.
+    private func refusal(of engine: CameraEngine, at point: CGPoint) async -> WhiteCalibrationRefusal.Code? {
         do {
-            _ = try await engine.calibrateWhite(at: point)
-        } catch EngineError.whiteBalanceCalibrationFailed(let cause, _) {
-            return cause
+            if case .refused(let refusal) = try await engine.calibrateWhitePatch(at: point) { return refusal.code }
         } catch {
             Issue.record("threw \(error)")
         }
         return nil
     }
 
+    /// Holds the first call that reaches it until the test releases it.
+    private final class Hold: Sendable {
+        private let state = OSAllocatedUnfairLock(initialState: (calls: 0, isReleased: false))
+
+        func passFirstCallWhenReleased() async {
+            let call = state.withLock {
+                $0.calls += 1
+                return $0.calls
+            }
+            guard call == 1 else { return }
+            while !state.withLock({ $0.isReleased }) { try? await Task.sleep(for: .milliseconds(1)) }
+        }
+
+        func reached() async {
+            while state.withLock({ $0.calls == 0 }) { try? await Task.sleep(for: .milliseconds(1)) }
+        }
+
+        func release() { state.withLock { $0.isReleased = true } }
+    }
+
     /// What a test can change while the simulated camera runs.
     private struct Scene {
         /// Brightness of the lamp.
         var light = 1.0
+        /// Light of the right half, before the gains.
+        var right = WhiteCalibrationTests.right
+        /// Brightness of the lamp in each frame, over and over.
+        var flicker = [1.0]
+        /// How long the test waits between two frames, which say that they are 1/30 s apart.
+        var frameInterval = Duration.milliseconds(5)
         /// When set, the camera delivers frames only while it has these gains.
         var onlyWithGains: WhiteBalanceGains?
-        /// Time of the next frame, in nanoseconds; frames are 1 ns apart.
-        var nextNs: Int64 = 1
+        /// All gains that the engine asked the camera to confirm.
+        var lockedGains: [WhiteBalanceGains] = []
+        /// Time of the next frame, in nanoseconds.
+        var nextNs = Self.frameNs
+        static let frameNs: Int64 = 33_333_333
         /// Frames before `newGainsFromNs` still show the gains that were replaced last, as with the real camera.
         var replacedGains = WhiteBalanceGains(red: 1, green: 1, blue: 1)
         var newGainsFromNs: Int64 = 0
@@ -523,10 +626,11 @@ struct CalibrationSamplePointTests {
     ) async throws {
         let size = Size(width: 256, height: 256)
         let camera = FakeCaptureDeviceProviding(grayWorld: WhiteBalanceGains(red: 1.5, green: 1, blue: 1.8))
-        camera.confirmGains = { replaced in
+        camera.confirmGains = { [unowned camera] replaced in
             let fromNs = scene.withLock { scene in
                 scene.replacedGains = replaced
-                scene.newGainsFromNs = scene.nextNs + 2
+                scene.lockedGains.append(camera.currentDeviceWBGains)
+                scene.newGainsFromNs = scene.nextNs + 2 * Scene.frameNs
                 scene.isConfirming = true
                 return scene.newGainsFromNs
             }
@@ -544,18 +648,19 @@ struct CalibrationSamplePointTests {
         let rendering = Task {
             while !Task.isCancelled {
                 let now = scene.withLock { scene in
-                    defer { scene.nextNs += 1 }
+                    defer { scene.nextNs += Scene.frameNs }
                     return scene
                 }
+                let level = now.light * now.flicker[Int(now.nextNs / Scene.frameNs) % now.flicker.count]
                 let gains = now.nextNs < now.newGainsFromNs ? now.replacedGains : camera.currentDeviceWBGains
                 if now.onlyWithGains == nil || now.onlyWithGains == gains {
                     // The pipeline mirrors the picture left to right, so the scene is built mirrored.
                     let sample = try frame(
-                        size: size, timestampNs: now.nextNs, left: Self.seen(Self.right, gains, level: now.light),
-                        right: Self.seen(Self.left, gains, level: now.light))
+                        size: size, timestampNs: now.nextNs, left: Self.seen(now.right, gains, level: level),
+                        right: Self.seen(Self.left, gains, level: level))
                     try pipeline.renderFrame(sampleBuffer: sample)
                 }
-                try await Task.sleep(for: .milliseconds(5))
+                try await Task.sleep(for: now.frameInterval)
             }
         }
         let outcome: Result<Void, any Error>
@@ -603,19 +708,6 @@ struct CalibrationSamplePointTests {
         let buffer = pipeline.lastCommandBuffer
         await buffer?.completed()
         try? await Task.sleep(for: .milliseconds(20))
-    }
-
-    /// Mean green of a square of a BGRA image, 0 to 1.
-    private func deliveredGreen(_ buffer: CVPixelBuffer, in region: Rect) throws -> Double {
-        CVPixelBufferLockBaseAddress(buffer, .readOnly)
-        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
-        let base = try #require(CVPixelBufferGetBaseAddress(buffer)).assumingMemoryBound(to: UInt8.self)
-        let stride = CVPixelBufferGetBytesPerRow(buffer)
-        var sum = 0
-        for row in region.y..<(region.y + region.height) {
-            for column in region.x..<(region.x + region.width) { sum += Int(base[row * stride + column * 4 + 1]) }
-        }
-        return Double(sum) / Double(region.width * region.height) / 255
     }
 
     /// A grey camera frame whose brightness at each pixel is `luma`.

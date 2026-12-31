@@ -314,44 +314,49 @@ public struct CameraView: View {
 
     // MARK: - Calibration reticle (Bug 8 — sample-point indicator)
 
-    /// Reticle pinned to the right (processed) preview lane's center while
-    /// the calibration sidebar is open.
+    /// The calibration marks, while the sidebar is open.
     ///
-    /// Indicates the sample area for **both**
-    /// WB Calibrate (samples naturalTex) and BB Calibrate (samples a scratch
-    /// render of current BCSG with BB zeroed).
-    ///
-    /// The actual sample patch is `MetalPipeline.scaledCenterPatchSize` square
-    /// — 96 px at the default 4160×3120 capture, scaling proportionally on
-    /// smaller lanes with a 16-px floor. Patch fraction ≈ 96/3120 ≈ 3% of
-    /// the shorter dimension at default; ratio-preserving on smaller lanes
-    /// because both numerator and denominator scale together. The 80×80pt
-    /// reticle is an approximate visual match — not pixel-perfect, but
-    /// gives the user a clear "sample is here" hint.
-    ///
-    /// After the Bug-6/9 fix (`sessionPreset = .inputPriority`) the texture
-    /// fills the lane proportionally, so center-of-lane ≈ center-of-texture.
-    @ViewBuilder
-    /// Yellow reticle marking EXACTLY the region calibration samples.
-    ///
-    /// The preview shows the frame aspect-fit + centered, so the texture center =
-    /// preview center. The sampled patch is the centered `calibrationPatchSizePx`
-    /// square of the texture, so the reticle is a centered square of side
-    /// `patchPx × aspectFitScale` — what you see in the box is what's sampled.
+    /// A tap on the preview calibrates white from the patch centred there, drawn in yellow. The
+    /// white square in the centre is what black-point calibration reads. The preview shows the
+    /// frame aspect-fit and centered.
     private func calibrationReticleLayer() -> some View {
         GeometryReader { geo in
             if sidebarVisible, let tex = viewModel.display.processedTex {
                 let scale = min(
                     geo.size.width / CGFloat(tex.width),
                     geo.size.height / CGFloat(tex.height))
+                let frame = CGRect(
+                    x: (geo.size.width - CGFloat(tex.width) * scale) / 2,
+                    y: (geo.size.height - CGFloat(tex.height) * scale) / 2,
+                    width: CGFloat(tex.width) * scale, height: CGFloat(tex.height) * scale)
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture { location in
+                        guard frame.contains(location) else { return }
+                        viewModel.calibration.calibrateWB(
+                            at: CGPoint(
+                                x: (location.x - frame.minX) / frame.width,
+                                y: (location.y - frame.minY) / frame.height))
+                    }
                 let side = CGFloat(CameraEngine.calibrationPatchSizePx) * scale
-                RoundedRectangle(cornerRadius: 2)
-                    .stroke(Color.yellow, lineWidth: 1.5)
+                Rectangle()
+                    .stroke(Color.white.opacity(0.6), lineWidth: 1)
                     .frame(width: side, height: side)
-                    .position(x: geo.size.width / 2, y: geo.size.height / 2)
+                    .position(x: frame.midX, y: frame.midY)
+                    .allowsHitTesting(false)
+                if let point = viewModel.calibration.whitePatchPoint {
+                    let patch = CalibrationSample.region(
+                        around: point, in: Size(width: tex.width, height: tex.height))
+                    RoundedRectangle(cornerRadius: 2)
+                        .stroke(Color.yellow, lineWidth: 1.5)
+                        .frame(width: CGFloat(patch.width) * scale, height: CGFloat(patch.height) * scale)
+                        .position(
+                            x: frame.minX + (CGFloat(patch.x) + CGFloat(patch.width) / 2) * scale,
+                            y: frame.minY + (CGFloat(patch.y) + CGFloat(patch.height) / 2) * scale)
+                        .allowsHitTesting(false)
+                }
             }
         }
-        .allowsHitTesting(false)
         .ignoresSafeArea()
     }
 
@@ -377,8 +382,8 @@ public struct CameraView: View {
         let status = viewModel.calibration.wbCalibrationStatus
         switch status {
         case .idle:
-            Button("Calibrate") { viewModel.calibration.calibrateWB() }
-                .buttonStyle(.borderedProminent)
+            Text("Tap a white area of the preview")
+                .foregroundStyle(.white).font(.caption)
         case .calibrating:
             Button {
             } label: {
@@ -451,25 +456,34 @@ public struct CameraView: View {
                 .disabled(!wbEnable)
                 .opacity(wbEnable ? 1.0 : 0.5)
 
-                // White point: off = phase contrast (chroma only, grey preserved);
-                // on = brightfield (chroma + level, white field → solid white). Only
-                // available while the chroma residual is active (level needs chroma).
-                let wpEnable = viewModel.calibration.wbChromaEnabled
+                // White level: off = the patch stays at the brightness the camera gives it.
+                let wpEnable = viewModel.calibration.whiteLevelCalibrated
                 Toggle(isOn: Binding(
                     get: { viewModel.calibration.whitePointEnabled },
                     set: { viewModel.calibration.setWhitePoint($0) }
                 )) {
-                    Text("White point (brightfield)")
+                    Text("White level")
                         .foregroundStyle(.white).font(.caption)
                 }
                 .tint(.blue)
                 .disabled(!wpEnable)
                 .opacity(wpEnable ? 1.0 : 0.5)
 
-                if viewModel.calibration.wbCalibrated {
-                    Button("Clear WB") { viewModel.calibration.clearWB() }
-                        .buttonStyle(.bordered)
-                        .font(.caption)
+                HStack(spacing: 8) {
+                    if viewModel.calibration.wbCalibrated {
+                        Button("Clear balance") { viewModel.calibration.clearWB() }
+                    }
+                    if viewModel.calibration.whiteLevelCalibrated {
+                        Button("Clear level") { viewModel.calibration.clearWhiteLevel() }
+                    }
+                }
+                .buttonStyle(.bordered)
+                .font(.caption)
+
+                if let err = viewModel.calibration.whiteError {
+                    Text(err)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.orange)
                 }
             }
 

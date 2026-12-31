@@ -9,7 +9,7 @@
     {"file": "05-capturing-stills-and-video.md", "title": "Capturing stills and video", "summary": "Two ways to capture a graded still, recording, output paths, and saving to Photos."},
     {"file": "06-controlling-the-camera.md", "title": "Controlling the camera", "summary": "Exposure, focus, white balance, zoom, resolution, and region-of-interest crop, bounded by capabilities."},
     {"file": "07-image-processing.md", "title": "Image processing", "summary": "GPU color adjustments applied to all delivered color output."},
-    {"file": "08-calibration.md", "title": "Calibration", "summary": "White- and black-balance calibration and reading the result."},
+    {"file": "08-calibration.md", "title": "Calibration", "summary": "White calibration of a tapped patch, and black-point calibration."},
     {"file": "09-observing-state-and-errors.md", "title": "Observing state and errors", "summary": "The event streams, session state, errors, and automatic recovery."},
     {"file": "10-advanced-zero-copy-consumers.md", "title": "Advanced: zero-copy consumers", "summary": "Opt-in zero-copy frame consumption from Swift or native code."}
   ],
@@ -22,7 +22,7 @@
     {"name": "Camera settings", "what": "Set exposure, ISO, focus, white balance, and zoom within the ranges the device reports.", "guides": ["06-controlling-the-camera.md"]},
     {"name": "Resolution and region-of-interest", "what": "Select the capture resolution and apply a true sensor-region crop, expressed in active capture-resolution pixels.", "guides": ["06-controlling-the-camera.md", "11-capture-format.md"]},
     {"name": "Image processing", "what": "Adjust brightness, contrast, saturation, black level, and gamma applied to all delivered color output.", "guides": ["07-image-processing.md"]},
-    {"name": "White- and black-balance calibration", "what": "Run gray-world white-balance and black-balance calibration and read the result.", "guides": ["08-calibration.md"]},
+    {"name": "White and black calibration", "what": "Calibrate white balance and white level from a tapped patch, or the black point, and read the result.", "guides": ["08-calibration.md"]},
     {"name": "State, errors, and recovery", "what": "Observe what the camera is doing, handle errors, and rely on automatic interruption recovery.", "guides": ["09-observing-state-and-errors.md"]},
     {"name": "Zero-copy frame consumers", "what": "Consume raw frame sets with zero copy from Swift or native code (advanced).", "guides": ["10-advanced-zero-copy-consumers.md"]}
   ],

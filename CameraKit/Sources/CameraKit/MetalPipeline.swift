@@ -55,11 +55,7 @@ struct ColorUniform: Hashable {
         let chromaR = p.wbChromaEnabled ? p.wbChromaR : 1.0
         let chromaG = p.wbChromaEnabled ? p.wbChromaG : 1.0
         let chromaB = p.wbChromaEnabled ? p.wbChromaB : 1.0
-        // White point is a level on top of chroma — "level without chroma" is not a
-        // valid state (design D4). Gate it by chroma here too, so even a hand-built
-        // ProcessingParameters with whitePointEnabled but wbChromaEnabled == false
-        // contributes identity instead of stretching an un-neutralized reference.
-        let level = (p.whitePointEnabled && p.wbChromaEnabled) ? p.whitePointLevel : 1.0
+        let level = p.whitePointEnabled ? p.whitePointLevel : 1.0
         let gainR = chromaR * level
         let gainG = chromaG * level
         let gainB = chromaB * level
@@ -73,12 +69,10 @@ struct ColorUniform: Hashable {
         // (kCVImageBufferTransferFunctionKey) lands with §2.1's Swift side.
         transferFn = 0
         // Gate: run the normalization block only when an op is actually active, so
-        // the off-path stays byte-identical to the legacy grade (§2.3). White point
-        // is intentionally NOT a trigger on its own — it's inert without chroma
-        // (gated above), so an orphan whitePointEnabled must not switch on the linear
-        // round-trip and break the byte-identical off-path guarantee.
+        // the off-path stays byte-identical to the legacy grade (§2.3). A level of 1
+        // changes nothing, so it does not switch the linear round trip on.
         normalizeEnabled =
-            (p.blackPointEnabled || p.wbChromaEnabled) ? 1 : 0
+            (p.blackPointEnabled || p.wbChromaEnabled || level != 1) ? 1 : 0
     }
 
     static let identity = ColorUniform(.identity)
@@ -129,11 +123,13 @@ struct CropUniform: Hashable {
     }
 }
 
-// Mirrors `struct PatchUniform` in CenterPatchKernel.metal.
+// Mirrors `struct PatchUniform` in ColorShaders.metal.
 struct PatchUniform {
-    var patchSize: UInt32
-    var patchOriginX: UInt32
-    var patchOriginY: UInt32
+    var originX: UInt32
+    var originY: UInt32
+    var brightValue: Float
+    var darkValue: Float
+    var colouredValue: Float
 }
 
 // UniformsHost removed in Stage 05. Replaced by Mutex<UniformStorage> (ADR-34, D-17).
@@ -208,7 +204,7 @@ final class MetalPipeline: @unchecked Sendable {
     /// delivery surface.
     ///
     /// `_latestNaturalTap` holds the Pass-1 output sampled by WB / black-point
-    /// calibration (`samplePatch(_:of:)` / `readbackNaturalCenterRegion`).
+    /// calibration (`patchStatistics(_:of:correctedBy:)` / `readbackNaturalCenterRegion`).
     /// It stays 16F because the calibration math wants float headroom near black —
     /// the camera is 8-bit-locked, so this precision only buys anything in-shader,
     /// never at the delivery boundary. The preview/bridge surfaces are the BGRA8
@@ -344,10 +340,7 @@ final class MetalPipeline: @unchecked Sendable {
     // `encodeGradeOnly` grade golden tests. Do not add production callers.
     private let yuvToRgbaPSO: MTLComputePipelineState
     private let colorTransformPSO: MTLComputePipelineState
-    private let centerPatchPSO: MTLComputePipelineState
-    private let patchBufferR: MTLBuffer
-    private let patchBufferG: MTLBuffer
-    private let patchBufferB: MTLBuffer
+    private let patchStatisticsPSO: MTLComputePipelineState
 
     /// Stage 05: `Mutex<UniformStorage>` protecting host-written shader params (ADR-34, D-17, Inv 6).
     ///
@@ -537,27 +530,15 @@ final class MetalPipeline: @unchecked Sendable {
             throw MetalError.pipelineStateCompilation(error.localizedDescription)
         }
 
-        // 4c. Center-patch sampler.
-        guard let patchFunction = library.makeFunction(name: "centerPatchHistogram") else {
-            throw MetalError.pipelineStateCompilation("centerPatchHistogram not found")
+        // 4c. White-calibration patch counter.
+        guard let patchFunction = library.makeFunction(name: "patchStatistics") else {
+            throw MetalError.pipelineStateCompilation("patchStatistics not found")
         }
         do {
-            centerPatchPSO = try device.makeComputePipelineState(function: patchFunction)
+            patchStatisticsPSO = try device.makeComputePipelineState(function: patchFunction)
         } catch {
             throw MetalError.pipelineStateCompilation(error.localizedDescription)
         }
-        let patchPixelCount = Constants.centerPatchSizePx * Constants.centerPatchSizePx
-        let patchByteSize = patchPixelCount * MemoryLayout<Float>.stride
-        guard
-            let bufR = device.makeBuffer(length: patchByteSize, options: .storageModeShared),
-            let bufG = device.makeBuffer(length: patchByteSize, options: .storageModeShared),
-            let bufB = device.makeBuffer(length: patchByteSize, options: .storageModeShared)
-        else {
-            throw MetalError.unsupportedFormat
-        }
-        patchBufferR = bufR
-        patchBufferG = bufG
-        patchBufferB = bufB
 
         // 4d. Host-side uniforms — Stage 05 mutex-protected storage (ADR-34, D-17).
         //     P2a — the crop uniform is now set ONCE at construction and carries
@@ -1109,60 +1090,60 @@ final class MetalPipeline: @unchecked Sendable {
         return max(16, scaled)
     }
 
-    /// Trimmed mean of a square of the **natural** image (Pass-1 output), per channel.
+    /// Counts the pixels of a rectangle of the **natural** image, for a white calibration.
     ///
-    /// The natural image carries the deterministic BT.601 full-range YCbCr→RGB
-    /// matrix conversion of the AVF sample buffer — and **nothing else**. No
-    /// shader-applied processing: no BCSG, no gamma curve, no saturation, no
-    /// black-balance, no calibration-derived gains beyond what AVF already
-    /// applied at the sensor. WB calibration must sample here so the gains computed
-    /// don't feed back the previously-applied calibration state.
+    /// The natural image is what the camera delivers, converted to RGB, without any of
+    /// CameraKit's corrections: the pixels are left out and their channels are counted as the
+    /// camera delivers them. The luma is counted after the black point and the colour-cast
+    /// correction of `processing`, which come before the white level in the shader.
     ///
     /// - Parameters:
-    ///   - region: The square, in output pixels (`CalibrationSample.region(around:in:)`).
+    ///   - region: The rectangle, in output pixels.
     ///   - tap: The frame to read. It is held until the GPU has finished reading.
-    func samplePatch(_ region: Rect, of tap: NaturalTap) async throws -> RgbSample {
+    func patchStatistics(
+        _ region: Rect, of tap: NaturalTap, correctedBy processing: ProcessingParameters = .identity
+    ) async throws -> PatchStatistics {
         let tex = tap.texture
-        let patchSize = region.width
-        // The shader reads a square and the buffers hold `centerPatchSizePx` squared.
-        guard patchSize > 0, region.height == patchSize, patchSize <= Constants.centerPatchSizePx,
-            region.x >= 0, region.y >= 0,
-            region.x + patchSize <= tex.width, region.y + patchSize <= tex.height
+        guard region.width > 0, region.height > 0, region.x >= 0, region.y >= 0,
+            region.x + region.width <= tex.width, region.y + region.height <= tex.height
         else {
             throw MetalError.unsupportedFormat
         }
-
         var uniform = PatchUniform(
-            patchSize: UInt32(patchSize),
-            patchOriginX: UInt32(region.x),
-            patchOriginY: UInt32(region.y)
-        )
+            originX: UInt32(region.x), originY: UInt32(region.y),
+            brightValue: Float(PatchStatistics.brightValue), darkValue: Float(PatchStatistics.darkValue),
+            colouredValue: Float(PatchStatistics.colouredValue))
+        var correction = ProcessingParameters.identity
+        correction.blackPointR = processing.blackPointR
+        correction.blackPointG = processing.blackPointG
+        correction.blackPointB = processing.blackPointB
+        correction.blackPointEnabled = processing.blackPointEnabled
+        correction.wbChromaR = processing.wbChromaR
+        correction.wbChromaG = processing.wbChromaG
+        correction.wbChromaB = processing.wbChromaB
+        correction.wbChromaEnabled = processing.wbChromaEnabled
+        var color = ColorUniform(correction)
 
+        let length = PatchStatistics.counterCount * MemoryLayout<UInt32>.stride
+        guard let counters = commandQueue.device.makeBuffer(length: length, options: .storageModeShared) else {
+            throw MetalError.textureAllocationFailed
+        }
+        counters.contents().initializeMemory(as: UInt8.self, repeating: 0, count: length)
         guard let commandBuffer = commandQueue.makeCommandBuffer() else {
             throw MetalError.commandBufferFailed(code: -1)
         }
         guard let encoder = commandBuffer.makeComputeCommandEncoder() else {
             throw MetalError.commandBufferFailed(code: -2)
         }
-
-        encoder.setComputePipelineState(centerPatchPSO)
+        encoder.setComputePipelineState(patchStatisticsPSO)
         encoder.setTexture(tex, index: 0)
-        encoder.setBuffer(patchBufferR, offset: 0, index: 0)
-        encoder.setBuffer(patchBufferG, offset: 0, index: 1)
-        encoder.setBuffer(patchBufferB, offset: 0, index: 2)
-        encoder.setBytes(&uniform, length: MemoryLayout<PatchUniform>.stride, index: 3)
-        let tg = MTLSize(width: 16, height: 16, depth: 1)
-        let groups = MTLSize(
-            width: (patchSize + 15) / 16,
-            height: (patchSize + 15) / 16,
-            depth: 1
-        )
-        encoder.dispatchThreadgroups(groups, threadsPerThreadgroup: tg)
+        encoder.setBuffer(counters, offset: 0, index: 0)
+        encoder.setBytes(&uniform, length: MemoryLayout<PatchUniform>.stride, index: 1)
+        encoder.setBytes(&color, length: MemoryLayout<ColorUniform>.stride, index: 2)
+        encoder.dispatchThreads(
+            MTLSize(width: region.width, height: region.height, depth: 1),
+            threadsPerThreadgroup: MTLSize(width: 16, height: 16, depth: 1))
         encoder.endEncoding()
-
-        let bufR = patchBufferR
-        let bufG = patchBufferG
-        let bufB = patchBufferB
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
             commandBuffer.addCompletedHandler { cb in
                 if cb.status == .error {
@@ -1175,20 +1156,10 @@ final class MetalPipeline: @unchecked Sendable {
         }
         withExtendedLifetime(tap) {}
 
-        let count = patchSize * patchSize
-        let trimCount = Int(Double(count) * Constants.centerPatchTrimRatio)
-        let r = trimmedMean(buffer: bufR, count: count, trim: trimCount)
-        let g = trimmedMean(buffer: bufG, count: count, trim: trimCount)
-        let b = trimmedMean(buffer: bufB, count: count, trim: trimCount)
-        return RgbSample(r: Double(r), g: Double(g), b: Double(b))
-    }
-
-    /// Samples the centered patch of the latest natural tap.
-    func dispatchCenterPatchOnNatural() async throws -> RgbSample {
-        guard let tap = latestNaturalTap else {
-            throw MetalError.noFrameAvailable
-        }
-        return try await samplePatch(CalibrationSample.region(around: nil, in: outputSize), of: tap)
+        let values = UnsafeBufferPointer(
+            start: counters.contents().bindMemory(to: UInt32.self, capacity: PatchStatistics.counterCount),
+            count: PatchStatistics.counterCount)
+        return PatchStatistics(counters: values.map(Int.init))
     }
 
     /// Reads back a centered square region of the **natural** (pre-grade) lane as
@@ -1279,18 +1250,6 @@ final class MetalPipeline: @unchecked Sendable {
                 Float(Float16(bitPattern: half[i * 4 + 2])))
         }
         return (pixels, s, s)
-    }
-
-    private func trimmedMean(buffer: MTLBuffer, count: Int, trim: Int) -> Float {
-        let ptr = buffer.contents().bindMemory(to: Float.self, capacity: count)
-        var values = Array(UnsafeBufferPointer(start: ptr, count: count))
-        values.sort()
-        guard count > 2 * trim else { return 0 }
-        let lo = trim
-        let hi = count - trim
-        var sum: Float = 0
-        for i in lo..<hi { sum += values[i] }
-        return sum / Float(hi - lo)
     }
 
     // MARK: - Internal test seams

@@ -323,8 +323,7 @@ struct Stage09FPSTests {
         // the threshold dynamically as `expectedFps * Constants.fpsDegradedFraction`.
         #expect(Constants.fpsDegradedFraction == 0.8)
         #expect(Constants.fpsDegradedStreakCount == 3)
-        #expect(Constants.fpsMeasurementWindowFrames == 30)
-        let err = CameraError(code: .fpsDegraded, message: "10.0 fps over 30-frame window", isFatal: false)
+        let err = CameraError(code: .fpsDegraded, message: "10.0 of 30.0 fps", isFatal: false)
         #expect(err.code == .fpsDegraded)
         #expect(err.isFatal == false)
     }

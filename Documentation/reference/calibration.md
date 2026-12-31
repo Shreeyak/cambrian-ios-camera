@@ -1,60 +1,198 @@
 # Calibration
 
-## CalibrationResult
+## WhiteCalibrationResult
+
+*Enum*
+
+```swift
+enum WhiteCalibrationResult
+```
+
+What `CameraEngine.calibrateWhitePatch(at:)` did.
+
+### WhiteCalibrationResult.calibrated(_:)
+
+```swift
+case calibrated(WhiteCalibration)
+```
+
+The white balance and the white level are in force.
+
+### WhiteCalibrationResult.refused(_:)
+
+```swift
+case refused(WhiteCalibrationRefusal)
+```
+
+Nothing changed: the white balance and the white level are as they were before the call.
+
+## WhiteCalibration
 
 *Struct*
 
 ```swift
-struct CalibrationResult
+struct WhiteCalibration
 ```
 
-Returned by `CameraEngine.calibrateWhite()`. The first four fields mirror the Pigeon contract's `CamCalibrationResult`.
+The values that one patch gave.
 
-### init(before:after:converged:iterations:sample:)
+### init(gains:chroma:level:spot:peak:gainChanges:sample:)
 
 ```swift
-init(before: RgbSample, after: RgbSample, converged: Bool, iterations: Int, sample: CalibrationSample? = nil)
+init(gains: WhiteBalanceGains, chroma: RgbSample, level: Double, spot: RgbSample, peak: Double, gainChanges: Int, sample: CalibrationSample)
 ```
 
-### after
+### chroma
 
 ```swift
-let after: RgbSample
+let chroma: RgbSample
 ```
 
-Colour of the sampled patch with the new hardware gains locked. Also measured on the uncorrected image: the colour-cast correction and the white point are computed from this value and are not included in it.
+The factors on the light that remove the colour the gains leave; green is 1. They are `ProcessingParameters.wbChromaR`, `wbChromaG` and `wbChromaB`.
 
-### before
+### gainChanges
 
 ```swift
-let before: RgbSample
+let gainChanges: Int
 ```
 
-Colour of the sampled patch *before* the calibration was applied. Measured on the uncorrected image, so an earlier calibration does not show in it.
+How often the hardware gains changed, from 0 to 2.
 
-### converged
+### gains
 
 ```swift
-let converged: Bool
+let gains: WhiteBalanceGains
 ```
 
-Whether the hardware gains brought the sampled patch close to neutral. Always `true` for a calibration without a sample point.
+The hardware gains that are locked.
 
-### iterations
+### level
 
 ```swift
-let iterations: Int
+let level: Double
 ```
 
-How many times the hardware gains were set. Always `1` for a calibration without a sample point.
+The factor on the light that lifts `peak` to 200 of 255, from 1 to 2. It is `ProcessingParameters.whitePointLevel`.
+
+### peak
+
+```swift
+let peak: Double
+```
+
+The most frequent brightness of the patch after `chroma`, from 0 to 1.
 
 ### sample
 
 ```swift
-let sample: CalibrationSample?
+let sample: CalibrationSample
 ```
 
-Where and when the patch was read. `calibrateWhite` always sets it.
+Where and when the patch was read.
+
+### spot
+
+```swift
+let spot: RgbSample
+```
+
+The colour of the patch at `gains`, as the camera delivers it, gamma-encoded from 0 to 1.
+
+## WhiteCalibrationRefusal
+
+*Struct*
+
+```swift
+struct WhiteCalibrationRefusal
+```
+
+Why `CameraEngine.calibrateWhitePatch(at:)` changed nothing, in words for the operator.
+
+### init(code:)
+
+```swift
+init(code: Code)
+```
+
+### init(rawValue:)
+
+```swift
+init?(rawValue: String)
+```
+
+### WhiteCalibrationRefusal.Code.coloured
+
+```swift
+case coloured
+```
+
+The patch has a colour that a lamp does not give to a grey surface.
+
+### WhiteCalibrationRefusal.Code.noClearPeak
+
+```swift
+case noClearPeak
+```
+
+The patch has no brightness that at least 40% of it shares.
+
+### WhiteCalibrationRefusal.Code.noNewPicture
+
+```swift
+case noNewPicture
+```
+
+The camera delivered no new frame to measure.
+
+### WhiteCalibrationRefusal.Code.tooBright
+
+```swift
+case tooBright
+```
+
+More than 30% of the patch is too close to full, so its colour is lost.
+
+### WhiteCalibrationRefusal.Code.tooDark
+
+```swift
+case tooDark
+```
+
+The patch is too dark to tell its colour, or its brightness is below half of white.
+
+### advice
+
+```swift
+var advice: String { get }
+```
+
+What the operator can do, as a full sentence.
+
+### code
+
+```swift
+let code: Code
+```
+
+### errorDescription
+
+```swift
+var errorDescription: String? { get }
+```
+
+### message
+
+```swift
+var message: String { get }
+```
+
+What is wrong, as a full sentence.
+
+### WhiteCalibrationRefusal.Code
+
+```swift
+enum Code
+```
 
 ## CalibrationSample
 
@@ -64,29 +202,29 @@ Where and when the patch was read. `calibrateWhite` always sets it.
 struct CalibrationSample
 ```
 
-The square of the image that a white calibration read, and the frames it read it from.
+The patch of the image that a white calibration reads, and the frames it read it from.
 
-### init(region:imageSize:beforeTimestampNs:afterTimestampNs:)
-
-```swift
-init(region: Rect, imageSize: Size, beforeTimestampNs: Int64, afterTimestampNs: Int64)
-```
-
-### afterTimestampNs
+### init(region:imageSize:firstTimestampNs:lastTimestampNs:)
 
 ```swift
-let afterTimestampNs: Int64
+init(region: Rect, imageSize: Size, firstTimestampNs: Int64, lastTimestampNs: Int64)
 ```
 
-`Frame.timestampNs` of the frame behind `CalibrationResult.after`.
-
-### beforeTimestampNs
+### patchFraction
 
 ```swift
-let beforeTimestampNs: Int64
+static let patchFraction: Double
 ```
 
-`Frame.timestampNs` of the frame behind `CalibrationResult.before`.
+Width and height of the patch as fractions of the image's width and height.
+
+### firstTimestampNs
+
+```swift
+let firstTimestampNs: Int64
+```
+
+`Frame.timestampNs` of the first frame that was measured.
 
 ### imageSize
 
@@ -95,6 +233,14 @@ let imageSize: Size
 ```
 
 Size of the delivered frame, in pixels.
+
+### lastTimestampNs
+
+```swift
+let lastTimestampNs: Int64
+```
+
+`Frame.timestampNs` of the last frame that was measured.
 
 ### normalizedRegion
 
@@ -110,19 +256,19 @@ var normalizedRegion: CGRect { get }
 let region: Rect
 ```
 
-The square, in pixels of the delivered frame, from its top-left corner.
+The patch, in pixels of the delivered frame, from its top-left corner.
 
 ### region(around:in:)
 
 ```swift
-static func region(around point: CGPoint?, in imageSize: Size) -> Rect
+static func region(around point: CGPoint, in imageSize: Size) -> Rect
 ```
 
-The square that a white calibration at `point` reads. `calibrateWhite(whitePoint:at:)` uses this function too, so an app can draw the square before the operator confirms it.
+The patch that a white calibration at `point` reads. `calibrateWhitePatch(at:)` uses this function too, so an app can draw exactly the patch.
 
 - Parameters:
-- point: Centre of the square as fractions of the delivered frame, (0, 0) at its top-left corner and (1, 1) at its bottom-right one. Near an edge the square moves inwards until it fits. `nil`, or a coordinate that is not finite, is the centre.
-- imageSize: Size of the delivered frame, in pixels.
+- point: Centre of the patch as fractions of the delivered frame, (0, 0) at its top-left corner and (1, 1) at its bottom-right one. Near an edge the patch moves inwards, at its full size, until it fits. A coordinate that is not finite counts as 0.
+- imageSize: Size of the delivered frame, in pixels. With a crop that is the size of the crop.
 
 ## WhiteBalanceSnapshot
 
@@ -132,7 +278,7 @@ The square that a white calibration at `point` reads. `calibrateWhite(whitePoint
 struct WhiteBalanceSnapshot
 ```
 
-The white balance in force at one moment: the hardware's and CameraKit's own correction. `CameraEngine.whiteBalanceSnapshot()` reads it and `CameraEngine.restoreWhiteBalance(_:)` brings it back, for an app that lets the operator cancel a calibration.
+The white balance in force at one moment: the hardware's and CameraKit's own correction. `CameraEngine.whiteBalanceSnapshot()` reads it and `CameraEngine.restoreWhiteBalance(_:)` brings it back, for an app that lets the operator undo a calibration.
 
 ### chroma
 
@@ -168,7 +314,7 @@ let isWhitePointEnabled: Bool
 let whitePointLevel: Double
 ```
 
-The brightness that becomes white, applied while `isWhitePointEnabled`.
+The factor on the light of the white level, applied while `isWhitePointEnabled`.
 
 ## RgbSample
 

@@ -84,6 +84,14 @@ enum CameraErrorCode {
   calibrationFailed,
 }
 
+enum WhiteRefusalCode {
+  tooBright,
+  tooDark,
+  noClearPeak,
+  coloured,
+  noNewPicture,
+}
+
 class PSize {
   PSize({
     required this.width,
@@ -634,38 +642,123 @@ class RgbSample {
   }
 }
 
-class CalibrationResult {
-  CalibrationResult({
-    required this.before,
-    required this.after,
-    required this.converged,
-    required this.iterations,
+/// The values that one patch gave, and where it was, in output pixels.
+class WhiteCalibration {
+  WhiteCalibration({
+    required this.gainR,
+    required this.gainG,
+    required this.gainB,
+    required this.chroma,
+    required this.level,
+    required this.spot,
+    required this.peak,
+    required this.gainChanges,
+    required this.patch,
   });
 
-  RgbSample before;
+  double gainR;
 
-  RgbSample after;
+  double gainG;
 
-  bool converged;
+  double gainB;
 
-  int iterations;
+  RgbSample chroma;
+
+  double level;
+
+  RgbSample spot;
+
+  double peak;
+
+  int gainChanges;
+
+  PRect patch;
 
   Object encode() {
     return <Object?>[
-      before,
-      after,
-      converged,
-      iterations,
+      gainR,
+      gainG,
+      gainB,
+      chroma,
+      level,
+      spot,
+      peak,
+      gainChanges,
+      patch,
     ];
   }
 
-  static CalibrationResult decode(Object result) {
+  static WhiteCalibration decode(Object result) {
     result as List<Object?>;
-    return CalibrationResult(
-      before: result[0]! as RgbSample,
-      after: result[1]! as RgbSample,
-      converged: result[2]! as bool,
-      iterations: result[3]! as int,
+    return WhiteCalibration(
+      gainR: result[0]! as double,
+      gainG: result[1]! as double,
+      gainB: result[2]! as double,
+      chroma: result[3]! as RgbSample,
+      level: result[4]! as double,
+      spot: result[5]! as RgbSample,
+      peak: result[6]! as double,
+      gainChanges: result[7]! as int,
+      patch: result[8]! as PRect,
+    );
+  }
+}
+
+/// Why a white calibration changed nothing, in words for the operator.
+class WhiteCalibrationRefusal {
+  WhiteCalibrationRefusal({
+    required this.code,
+    required this.message,
+    required this.advice,
+  });
+
+  WhiteRefusalCode code;
+
+  String message;
+
+  String advice;
+
+  Object encode() {
+    return <Object?>[
+      code,
+      message,
+      advice,
+    ];
+  }
+
+  static WhiteCalibrationRefusal decode(Object result) {
+    result as List<Object?>;
+    return WhiteCalibrationRefusal(
+      code: result[0]! as WhiteRefusalCode,
+      message: result[1]! as String,
+      advice: result[2]! as String,
+    );
+  }
+}
+
+/// Exactly one of the two is set.
+class WhiteCalibrationResult {
+  WhiteCalibrationResult({
+    this.calibration,
+    this.refusal,
+  });
+
+  WhiteCalibration? calibration;
+
+  WhiteCalibrationRefusal? refusal;
+
+  Object encode() {
+    return <Object?>[
+      calibration,
+      refusal,
+    ];
+  }
+
+  static WhiteCalibrationResult decode(Object result) {
+    result as List<Object?>;
+    return WhiteCalibrationResult(
+      calibration: result[0] as WhiteCalibration?,
+      refusal: result[1] as WhiteCalibrationRefusal?,
     );
   }
 }
@@ -733,50 +826,59 @@ class _PigeonCodec extends StandardMessageCodec {
     }    else if (value is CameraErrorCode) {
       buffer.putUint8(136);
       writeValue(buffer, value.index);
-    }    else if (value is PSize) {
+    }    else if (value is WhiteRefusalCode) {
       buffer.putUint8(137);
-      writeValue(buffer, value.encode());
-    }    else if (value is PRect) {
+      writeValue(buffer, value.index);
+    }    else if (value is PSize) {
       buffer.putUint8(138);
       writeValue(buffer, value.encode());
-    }    else if (value is OpenConfiguration) {
+    }    else if (value is PRect) {
       buffer.putUint8(139);
       writeValue(buffer, value.encode());
-    }    else if (value is PFrameRateRange) {
+    }    else if (value is OpenConfiguration) {
       buffer.putUint8(140);
       writeValue(buffer, value.encode());
-    }    else if (value is SessionCapabilities) {
+    }    else if (value is PFrameRateRange) {
       buffer.putUint8(141);
       writeValue(buffer, value.encode());
-    }    else if (value is CameraSettings) {
+    }    else if (value is SessionCapabilities) {
       buffer.putUint8(142);
       writeValue(buffer, value.encode());
-    }    else if (value is ProcessingParameters) {
+    }    else if (value is CameraSettings) {
       buffer.putUint8(143);
       writeValue(buffer, value.encode());
-    }    else if (value is StreamConfiguration) {
+    }    else if (value is ProcessingParameters) {
       buffer.putUint8(144);
       writeValue(buffer, value.encode());
-    }    else if (value is FrameResult) {
+    }    else if (value is StreamConfiguration) {
       buffer.putUint8(145);
       writeValue(buffer, value.encode());
-    }    else if (value is RecordingOptions) {
+    }    else if (value is FrameResult) {
       buffer.putUint8(146);
       writeValue(buffer, value.encode());
-    }    else if (value is RecordingStart) {
+    }    else if (value is RecordingOptions) {
       buffer.putUint8(147);
       writeValue(buffer, value.encode());
-    }    else if (value is RecordingStateValue) {
+    }    else if (value is RecordingStart) {
       buffer.putUint8(148);
       writeValue(buffer, value.encode());
-    }    else if (value is RgbSample) {
+    }    else if (value is RecordingStateValue) {
       buffer.putUint8(149);
       writeValue(buffer, value.encode());
-    }    else if (value is CalibrationResult) {
+    }    else if (value is RgbSample) {
       buffer.putUint8(150);
       writeValue(buffer, value.encode());
-    }    else if (value is CameraError) {
+    }    else if (value is WhiteCalibration) {
       buffer.putUint8(151);
+      writeValue(buffer, value.encode());
+    }    else if (value is WhiteCalibrationRefusal) {
+      buffer.putUint8(152);
+      writeValue(buffer, value.encode());
+    }    else if (value is WhiteCalibrationResult) {
+      buffer.putUint8(153);
+      writeValue(buffer, value.encode());
+    }    else if (value is CameraError) {
+      buffer.putUint8(154);
       writeValue(buffer, value.encode());
     } else {
       super.writeValue(buffer, value);
@@ -811,34 +913,41 @@ class _PigeonCodec extends StandardMessageCodec {
         final int? value = readValue(buffer) as int?;
         return value == null ? null : CameraErrorCode.values[value];
       case 137: 
-        return PSize.decode(readValue(buffer)!);
+        final int? value = readValue(buffer) as int?;
+        return value == null ? null : WhiteRefusalCode.values[value];
       case 138: 
-        return PRect.decode(readValue(buffer)!);
+        return PSize.decode(readValue(buffer)!);
       case 139: 
-        return OpenConfiguration.decode(readValue(buffer)!);
+        return PRect.decode(readValue(buffer)!);
       case 140: 
-        return PFrameRateRange.decode(readValue(buffer)!);
+        return OpenConfiguration.decode(readValue(buffer)!);
       case 141: 
-        return SessionCapabilities.decode(readValue(buffer)!);
+        return PFrameRateRange.decode(readValue(buffer)!);
       case 142: 
-        return CameraSettings.decode(readValue(buffer)!);
+        return SessionCapabilities.decode(readValue(buffer)!);
       case 143: 
-        return ProcessingParameters.decode(readValue(buffer)!);
+        return CameraSettings.decode(readValue(buffer)!);
       case 144: 
-        return StreamConfiguration.decode(readValue(buffer)!);
+        return ProcessingParameters.decode(readValue(buffer)!);
       case 145: 
-        return FrameResult.decode(readValue(buffer)!);
+        return StreamConfiguration.decode(readValue(buffer)!);
       case 146: 
-        return RecordingOptions.decode(readValue(buffer)!);
+        return FrameResult.decode(readValue(buffer)!);
       case 147: 
-        return RecordingStart.decode(readValue(buffer)!);
+        return RecordingOptions.decode(readValue(buffer)!);
       case 148: 
-        return RecordingStateValue.decode(readValue(buffer)!);
+        return RecordingStart.decode(readValue(buffer)!);
       case 149: 
-        return RgbSample.decode(readValue(buffer)!);
+        return RecordingStateValue.decode(readValue(buffer)!);
       case 150: 
-        return CalibrationResult.decode(readValue(buffer)!);
+        return RgbSample.decode(readValue(buffer)!);
       case 151: 
+        return WhiteCalibration.decode(readValue(buffer)!);
+      case 152: 
+        return WhiteCalibrationRefusal.decode(readValue(buffer)!);
+      case 153: 
+        return WhiteCalibrationResult.decode(readValue(buffer)!);
+      case 154: 
         return CameraError.decode(readValue(buffer)!);
       default:
         return super.readValueOfType(type, buffer);
@@ -978,6 +1087,33 @@ class CameraEngineHostApi {
       );
     } else {
       return (pigeonVar_replyList[0] as ProcessingParameters?);
+    }
+  }
+
+  Future<bool> isGlobalToneMappingOn() async {
+    final String pigeonVar_channelName = 'dev.flutter.pigeon.cambrian_ios_camera.CameraEngineHostApi.isGlobalToneMappingOn$pigeonVar_messageChannelSuffix';
+    final BasicMessageChannel<Object?> pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final List<Object?>? pigeonVar_replyList =
+        await pigeonVar_channel.send(null) as List<Object?>?;
+    if (pigeonVar_replyList == null) {
+      throw _createConnectionError(pigeonVar_channelName);
+    } else if (pigeonVar_replyList.length > 1) {
+      throw PlatformException(
+        code: pigeonVar_replyList[0]! as String,
+        message: pigeonVar_replyList[1] as String?,
+        details: pigeonVar_replyList[2],
+      );
+    } else if (pigeonVar_replyList[0] == null) {
+      throw PlatformException(
+        code: 'null-error',
+        message: 'Host platform returned null value for non-null return value.',
+      );
+    } else {
+      return (pigeonVar_replyList[0] as bool?)!;
     }
   }
 
@@ -1177,15 +1313,15 @@ class CameraEngineHostApi {
     }
   }
 
-  Future<CalibrationResult> calibrateWhite(bool whitePoint) async {
-    final String pigeonVar_channelName = 'dev.flutter.pigeon.cambrian_ios_camera.CameraEngineHostApi.calibrateWhite$pigeonVar_messageChannelSuffix';
+  Future<WhiteCalibrationResult> calibrateWhitePatch(double x, double y) async {
+    final String pigeonVar_channelName = 'dev.flutter.pigeon.cambrian_ios_camera.CameraEngineHostApi.calibrateWhitePatch$pigeonVar_messageChannelSuffix';
     final BasicMessageChannel<Object?> pigeonVar_channel = BasicMessageChannel<Object?>(
       pigeonVar_channelName,
       pigeonChannelCodec,
       binaryMessenger: pigeonVar_binaryMessenger,
     );
     final List<Object?>? pigeonVar_replyList =
-        await pigeonVar_channel.send(<Object?>[whitePoint]) as List<Object?>?;
+        await pigeonVar_channel.send(<Object?>[x, y]) as List<Object?>?;
     if (pigeonVar_replyList == null) {
       throw _createConnectionError(pigeonVar_channelName);
     } else if (pigeonVar_replyList.length > 1) {
@@ -1200,7 +1336,7 @@ class CameraEngineHostApi {
         message: 'Host platform returned null value for non-null return value.',
       );
     } else {
-      return (pigeonVar_replyList[0] as CalibrationResult?)!;
+      return (pigeonVar_replyList[0] as WhiteCalibrationResult?)!;
     }
   }
 
@@ -1319,6 +1455,28 @@ class CameraEngineHostApi {
 
   Future<void> clearWhiteBalance() async {
     final String pigeonVar_channelName = 'dev.flutter.pigeon.cambrian_ios_camera.CameraEngineHostApi.clearWhiteBalance$pigeonVar_messageChannelSuffix';
+    final BasicMessageChannel<Object?> pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final List<Object?>? pigeonVar_replyList =
+        await pigeonVar_channel.send(null) as List<Object?>?;
+    if (pigeonVar_replyList == null) {
+      throw _createConnectionError(pigeonVar_channelName);
+    } else if (pigeonVar_replyList.length > 1) {
+      throw PlatformException(
+        code: pigeonVar_replyList[0]! as String,
+        message: pigeonVar_replyList[1] as String?,
+        details: pigeonVar_replyList[2],
+      );
+    } else {
+      return;
+    }
+  }
+
+  Future<void> clearWhiteLevel() async {
+    final String pigeonVar_channelName = 'dev.flutter.pigeon.cambrian_ios_camera.CameraEngineHostApi.clearWhiteLevel$pigeonVar_messageChannelSuffix';
     final BasicMessageChannel<Object?> pigeonVar_channel = BasicMessageChannel<Object?>(
       pigeonVar_channelName,
       pigeonChannelCodec,

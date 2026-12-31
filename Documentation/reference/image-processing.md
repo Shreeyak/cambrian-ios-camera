@@ -120,4 +120,4 @@ var whitePointEnabled: Bool
 var whitePointLevel: Double
 ```
 
-Separate, optional, off by default (phase-contrast grey must not be stretched). Only valid alongside `wbChroma`; folded into the affine `a`.
+White level: one factor on the light of every channel (identity `1`). `CameraEngine.calibrateWhitePatch(at:)` sets it to lift the patch to 200 of 255. It applies with or without `wbChroma`, also in automatic white balance.
