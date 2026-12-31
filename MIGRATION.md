@@ -397,10 +397,12 @@ case .refused(let refusal): show(refusal.errorDescription ?? refusal.message)
   `.automatic`, opens the same format as before. The frame-rate ranges in
   `SessionCapabilities` say which are binned (`isBinned`).
 - Global tone mapping (one tone curve for the whole picture) is now on with every format, so
-  pictures differ in levels from v2.x, and `AVCapturePhotoOutput` stills are no longer fused
-  from several frames. Read it with `isGlobalToneMappingOn()` (the same name in Dart);
-  `SessionCapabilities` and `StreamConfiguration` report it as `isGlobalToneMappingEnabled`.
-  A camera that does not take it keeps running and sends a non-fatal `configurationFailed`
-  on `errorStream()`.
+  pictures differ in levels from v2.x. It also makes `AVCapturePhotoOutput`, which
+  `captureNaturalPicture` uses,
+  [disable all forms of still image fusion](https://developer.apple.com/documentation/avfoundation/avcapturedevice/isglobaltonemappingenabled),
+  so those stills get no automatic stabilization. Read it with `isGlobalToneMappingOn()` (the
+  same name in Dart); in Swift, `SessionCapabilities` and `StreamConfiguration` also report it
+  as `isGlobalToneMappingEnabled`. A camera that does not take it keeps running and sends a
+  non-fatal `configurationFailed` on `errorStream()`.
 - Waits for the camera follow the frame rate, so calls that set gains, focus or exposure
   allow longer at low frame rates.
