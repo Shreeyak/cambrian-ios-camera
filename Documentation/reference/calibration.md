@@ -22,7 +22,7 @@ init(before: RgbSample, after: RgbSample, converged: Bool, iterations: Int, samp
 let after: RgbSample
 ```
 
-Colour of the sampled patch at `afterGains`, the gains that are locked now. Also measured on the uncorrected image: the colour-cast correction and the white point are computed from this value and are not included in it. The same as `before` when the gains stayed as they were.
+Colour of the sampled patch at `afterGains`. Also measured on the uncorrected image: the colour-cast correction and the white point are computed from this value and are not included in it. The same as `before` when the gains stayed as they were.
 
 ### afterGains
 
