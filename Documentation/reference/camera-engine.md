@@ -62,13 +62,26 @@ nonisolated static func requestPhotosAddPermission() async -> CameraPermissionSt
 
 Triggers the system Photos add-only prompt.
 
+### balanceWhite(at:upTo:)
+
+```swift
+func balanceWhite(at samplePoint: CGPoint? = nil, upTo lastStep: WhiteBalanceStep = .whitePoint) async throws -> CalibrationResult
+```
+
+Balances the white on one patch of the image, and refuses a patch that does not show what the lamp's colour is. It locks the hardware gains at which the patch is grey, then corrects what is left of the colour cast, then lifts the patch to white; `lastStep` says after which of these it stops. The gains start from the ones in force and change at most twice. They are judged by the median of at least six frames each, so a lamp that flickers with the mains does not mislead them. The gains with the best reading are used. A patch that is too bright, too dark or clearly coloured is refused: the call returns, `CalibrationResult.refusal` says why, and the white balance is as it was before. Nearly every such patch is refused by its first reading, before the picture changes. Cancel the `Task` that calls it to stop. The hardware's mode and gains and CameraKit's corrections are then as before, and the call throws `CancellationError`. To let the operator undo a balance that succeeded, keep a `whiteBalanceSnapshot()` from before. It takes one to three readings of about ten frames, but of at least 0.2 s: up to 1.5 s at 30 frames per second and 7 s at 5.
+
+- Parameters:
+- samplePoint: Centre of the patch, as in `calibrateWhite(whitePoint:at:)`. `nil` is the centre of the image.
+- lastStep: How far to go.
+- Throws: As `calibrateWhite(whitePoint:at:)`, whose concurrency contract also holds here.
+
 ### calibrateBlack()
 
 ```swift
 func calibrateBlack() async throws -> BlackPointDebug
 ```
 
-Calibrates the linear black point from a dark-field readback (linear-normalization-stage). Reads back the centered sampled patch of the natural (pre-grade) lane — extracted on the GPU, so calibration never touches the full-frame CPU path — derives per-channel **linear** offsets (`mean + k·σ` over the near-black pixels), writes them into `ProcessingParameters.blackPoint{R,G,B}`, and enables the black point. The shader folds the offset into the normalization affine pre-grade. On failure the existing black point is left untouched. Throws `MetalError.noFrameAvailable` when the camera delivers no new frame within 1 s. Same exclusive + abort-on-lifecycle contract as `calibrateWhite()`. Toggle the calibrated black point on/off without recalibrating via `enableBlackPoint()` / `disableBlackPoint()`; `clearBlackPoint()` discards it.
+Calibrates the linear black point from a dark-field readback (linear-normalization-stage). Reads back the centered sampled patch of the natural (pre-grade) lane — extracted on the GPU, so calibration never touches the full-frame CPU path — derives per-channel **linear** offsets (`mean + k·σ` over the near-black pixels), writes them into `ProcessingParameters.blackPoint{R,G,B}`, and enables the black point. The shader folds the offset into the normalization affine pre-grade. On failure the existing black point is left untouched. Throws `MetalError.noFrameAvailable` when the camera delivers no new frame within 1 s or three frames, whichever is longer. Same exclusive + abort-on-lifecycle contract as `calibrateWhite()`. Toggle the calibrated black point on/off without recalibrating via `enableBlackPoint()` / `disableBlackPoint()`; `clearBlackPoint()` discards it.
 
 ### calibrateWhite(whitePoint:)
 
@@ -84,7 +97,7 @@ Calibrates white from the patch at the centre of the image. The same as `calibra
 func calibrateWhite(whitePoint: Bool = true, at samplePoint: CGPoint?) async throws -> CalibrationResult
 ```
 
-Calibrates white from one patch of the image. Locks the hardware white balance, then derives the colour-cast correction and the white point from the patch, and enables them. `CalibrationResult.sample` reports the square that was read; draw that square, not the point that was asked for. The hardware gains start from the camera's own gray-world gains, which it derives from the middle of the frame. With a sample point they are then adjusted until the patch itself is close to neutral, so that what lies in the middle of the frame does not decide the colour of a patch elsewhere. Every patch is accepted, also a dark, clipped or coloured one. The hardware gains stay within the camera's range and the correction stays finite, but the picture can be useless; let the operator bring back a `whiteBalanceSnapshot()`. Concurrency contract:
+Calibrates white from one patch of the image. Locks the hardware white balance, then derives the colour-cast correction and the white point from the patch, and enables them. `CalibrationResult.sample` reports the square that was read; draw that square, not the point that was asked for. It measures as `balanceWhite(at:upTo:)` does: from the gains in force, with at most two changes, and by the median of at least six frames for each. Every patch is accepted, also a dark, clipped or coloured one. A dark or clipped patch keeps the gains in force. The hardware gains stay within the camera's range and the correction stays finite, but the picture can be useless; let the operator bring back a `whiteBalanceSnapshot()`, or use `balanceWhite(at:upTo:)`, which refuses such a patch. Concurrency contract:
 
 - Parameters:
 - whitePoint: `true` maps the patch to white (brightfield); `false` only removes its colour cast.
@@ -92,7 +105,7 @@ Calibrates white from one patch of the image. Locks the hardware white balance, 
 - Throws: `EngineError.whiteBalanceCalibrationFailed(cause:reason:)`; its `cause` says whether no new frame arrived or the point is not a number. The white balance that was in force before this call, which can be that of an earlier, unconfirmed call, is then in force again.
 - **Exclusive**: throws `EngineError.calibrationInProgress` while another `calibrate*()` or a `restoreWhiteBalance(_:)` is in flight.
 - **Conflict guard**: `updateSettings(...)` touching white balance and `setResolution(...)` throw `.calibrationInProgress` while live.
-- **Abort on lifecycle**: `close()` and the `.interrupted` SessionState transition cancel the in-flight task. The task's catch path restores the previous white balance before propagating `CancellationError`.
+- **Cancellation**: cancelling the calling `Task`, `close()` and the `.interrupted` SessionState transition all stop the calibration. It restores the previous white balance before it throws `CancellationError`.
 
 ### captureImage(outputURL:photosDestination:)
 
@@ -296,6 +309,7 @@ Opens the camera session and returns capabilities.
 - Throws: `EngineError.alreadyOpen` if already open.
 - Throws: `EngineError.cameraDenied` if permission not granted.
 - Throws: `EngineError.noBackCamera` if no back camera found.
+- Throws: `EngineError.settingsConflict` if the camera does not offer the requested resolution or frame rate, or if the settings do not fit them. The settings are `initialSettings` merged onto those in force before the last `close()`. The camera and the engine's settings are then unchanged, so `open` works with the earlier configuration.
 - Throws: `EngineError.metal(_:)` if MetalPipeline fails to initialise.
 
 ### recordingStateStream()
@@ -312,7 +326,7 @@ Returns a stream of `RecordingState` transitions. Cached — multiple callers re
 func restoreWhiteBalance(_ state: WhiteBalanceSnapshot) async throws
 ```
 
-Brings back a white balance read with `whiteBalanceSnapshot()`: the hardware's mode and gains, the colour-cast correction and the white point. Other processing, such as brightness and the black point, is not changed. Gains that were held by `.locked` come back as `.manual` with the same values. It works after a calibration that succeeded and after one that threw. A running calibration cannot be cancelled: wait for the call to end, then restore. It returns once the camera uses the gains, after up to 400 ms. Until then the calls that calibrate, read or change the white balance throw `EngineError.calibrationInProgress`.
+Brings back a white balance read with `whiteBalanceSnapshot()`: the hardware's mode and gains, the colour-cast correction and the white point. Other processing, such as brightness and the black point, is not changed. Gains that were held by `.locked` come back as `.manual` with the same values. It works after a calibration that succeeded and after one that threw. During a calibration it throws: cancel the `Task` that calibrates, which brings back the white balance from before that call, and wait for it to end. It returns once the camera uses the gains, after up to 400 ms or four frames, whichever is longer. Until then the calls that calibrate, read or change the white balance throw `EngineError.calibrationInProgress`.
 
 - Throws: `EngineError.notOpen` if the camera is not open; `EngineError.calibrationInProgress` during a calibration or another restore.
 
@@ -373,9 +387,9 @@ Wholesale replacement. **Pipeline order (`Shaders/ColorShaders.metal`):** 0. Nor
 func setResolution(size: Size) async throws
 ```
 
-Session-only teardown + re-select format + restart for new resolution. The requested `size` is validated against the device's supported formats (camera-crop-config D1) before the reconfigure; the rebuilt pipeline is full-frame, so any active crop is dropped (re-apply via `setCropEnabled`/ `setCropRegion`). An active recording is finalized first and reported on `recordingStateStream()`, as `setCropRegion(_:)` describes. A `size` the device does not offer, or cannot run at the locked frame rate, throws and changes nothing. If the device then refuses the change itself, the engine goes back to the previous resolution and crop and throws, but the recording has ended.
+Session-only teardown + re-select format + restart for new resolution. The requested `size` is validated against the device's supported formats (camera-crop-config D1) before the reconfigure; the rebuilt pipeline is full-frame, so any active crop is dropped (re-apply via `setCropEnabled`/ `setCropRegion`). An active recording is finalized first and reported on `recordingStateStream()`, as `setCropRegion(_:)` describes. A `size` the device does not offer, cannot run at the locked frame rate, or cannot run with the settings in force (see `updateSettings(_:)`) throws and changes nothing. A manual exposure and the zoom stay in force across the change. If the device then refuses the change itself, the engine goes back to the previous resolution and crop and throws, but the recording has ended.
 
-- Throws: `EngineError.notOpen` if not yet open; `EngineError.settingsConflict` if `size` is not a supported format or cannot run at the locked frame rate; `EngineError.calibrationInProgress` during calibration.
+- Throws: `EngineError.notOpen` if not yet open; `EngineError.settingsConflict` if `size` is not a supported format, or cannot run at the locked frame rate or with the settings in force; `EngineError.calibrationInProgress` during calibration.
 
 ### startRecording(options:)
 

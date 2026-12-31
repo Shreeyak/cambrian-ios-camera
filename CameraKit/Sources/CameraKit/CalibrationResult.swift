@@ -10,7 +10,7 @@ public struct CalibrationResult: Sendable, Hashable {
     ///
     /// Measured on the uncorrected image, so an earlier calibration does not show in it.
     public let before: RgbSample
-    /// Colour of the sampled patch at `afterGains`, the gains that are locked now.
+    /// Colour of the sampled patch at `afterGains`.
     ///
     /// Also measured on the uncorrected image: the colour-cast correction and the
     /// white point are computed from this value and are not included in it. The same as

@@ -8,12 +8,12 @@
 struct CalibrationResult
 ```
 
-Returned by `CameraEngine.calibrateWhite()`. The first four fields mirror the Pigeon contract's `CamCalibrationResult`.
+Returned by `CameraEngine.calibrateWhite()` and `CameraEngine.balanceWhite(at:upTo:)`. Each colour is the median of the patch in at least six frames. The first four fields mirror the Pigeon contract's `CamCalibrationResult`.
 
-### init(before:after:converged:iterations:sample:)
+### init(before:after:converged:iterations:sample:beforeGains:afterGains:refusal:)
 
 ```swift
-init(before: RgbSample, after: RgbSample, converged: Bool, iterations: Int, sample: CalibrationSample? = nil)
+init(before: RgbSample, after: RgbSample, converged: Bool, iterations: Int, sample: CalibrationSample? = nil, beforeGains: WhiteBalanceGains? = nil, afterGains: WhiteBalanceGains? = nil, refusal: WhiteBalanceRefusal? = nil)
 ```
 
 ### after
@@ -22,7 +22,15 @@ init(before: RgbSample, after: RgbSample, converged: Bool, iterations: Int, samp
 let after: RgbSample
 ```
 
-Colour of the sampled patch with the new hardware gains locked. Also measured on the uncorrected image: the colour-cast correction and the white point are computed from this value and are not included in it.
+Colour of the sampled patch at `afterGains`, the gains that are locked now. Also measured on the uncorrected image: the colour-cast correction and the white point are computed from this value and are not included in it. The same as `before` when the gains stayed as they were.
+
+### afterGains
+
+```swift
+let afterGains: WhiteBalanceGains?
+```
+
+The hardware gains that the calibration locked, or `beforeGains` after a refusal. `calibrateWhite` and `balanceWhite` always set it.
 
 ### before
 
@@ -30,7 +38,15 @@ Colour of the sampled patch with the new hardware gains locked. Also measured on
 let before: RgbSample
 ```
 
-Colour of the sampled patch *before* the calibration was applied. Measured on the uncorrected image, so an earlier calibration does not show in it.
+Colour of the sampled patch *before* the calibration was applied, at `beforeGains`. Measured on the uncorrected image, so an earlier calibration does not show in it.
+
+### beforeGains
+
+```swift
+let beforeGains: WhiteBalanceGains?
+```
+
+The hardware gains that were in force, or those that automatic white balance had reached. `calibrateWhite` and `balanceWhite` always set it.
 
 ### converged
 
@@ -38,7 +54,7 @@ Colour of the sampled patch *before* the calibration was applied. Measured on th
 let converged: Bool
 ```
 
-Whether the hardware gains brought the sampled patch close to neutral. Always `true` for a calibration without a sample point.
+Whether the hardware gains alone brought the sampled patch within 4% of neutral. Always `false` for a patch that is too dark or too bright to tell, and after a refusal.
 
 ### iterations
 
@@ -46,7 +62,15 @@ Whether the hardware gains brought the sampled patch close to neutral. Always `t
 let iterations: Int
 ```
 
-How many times the hardware gains were set. Always `1` for a calibration without a sample point.
+How many other gains the calibration tried, from 0 to 2.
+
+### refusal
+
+```swift
+let refusal: WhiteBalanceRefusal?
+```
+
+Why `balanceWhite` left the white balance as it was, or `nil` when the calibration is in force. Always `nil` from `calibrateWhite`, which accepts every patch.
 
 ### sample
 
@@ -54,7 +78,7 @@ How many times the hardware gains were set. Always `1` for a calibration without
 let sample: CalibrationSample?
 ```
 
-Where and when the patch was read. `calibrateWhite` always sets it.
+Where and when the patch was read. `calibrateWhite` and `balanceWhite` always set it.
 
 ## CalibrationSample
 
@@ -78,7 +102,7 @@ init(region: Rect, imageSize: Size, beforeTimestampNs: Int64, afterTimestampNs: 
 let afterTimestampNs: Int64
 ```
 
-`Frame.timestampNs` of the frame behind `CalibrationResult.after`.
+`Frame.timestampNs` of the last frame behind `CalibrationResult.after`.
 
 ### beforeTimestampNs
 
@@ -86,7 +110,7 @@ let afterTimestampNs: Int64
 let beforeTimestampNs: Int64
 ```
 
-`Frame.timestampNs` of the frame behind `CalibrationResult.before`.
+`Frame.timestampNs` of the last frame behind `CalibrationResult.before`.
 
 ### imageSize
 
@@ -118,11 +142,91 @@ The square, in pixels of the delivered frame, from its top-left corner.
 static func region(around point: CGPoint?, in imageSize: Size) -> Rect
 ```
 
-The square that a white calibration at `point` reads. `calibrateWhite(whitePoint:at:)` uses this function too, so an app can draw the square before the operator confirms it.
+The square that a white calibration at `point` reads. `calibrateWhite(whitePoint:at:)` and `balanceWhite(at:upTo:)` use this function too, so an app can draw the square before the operator confirms it.
 
 - Parameters:
 - point: Centre of the square as fractions of the delivered frame, (0, 0) at its top-left corner and (1, 1) at its bottom-right one. Near an edge the square moves inwards until it fits. `nil`, or a coordinate that is not finite, is the centre.
 - imageSize: Size of the delivered frame, in pixels.
+
+## WhiteBalanceStep
+
+*Enum*
+
+```swift
+enum WhiteBalanceStep
+```
+
+How far `CameraEngine.balanceWhite(at:upTo:)` goes; each step includes the ones before it.
+
+### init(rawValue:)
+
+```swift
+init?(rawValue: String)
+```
+
+### WhiteBalanceStep.colourCast
+
+```swift
+case colourCast
+```
+
+Also removes the colour cast that the gains leave. A grey patch keeps its brightness.
+
+### WhiteBalanceStep.hardwareGains
+
+```swift
+case hardwareGains
+```
+
+Locks the hardware gains and leaves CameraKit's own corrections as they are. For an app that makes its own correction from `CalibrationResult.after` and sets it with `CameraEngine.setProcessingParams(_:)`. An earlier colour-cast correction stays on and does not fit the new gains.
+
+### WhiteBalanceStep.whitePoint
+
+```swift
+case whitePoint
+```
+
+Also lifts the patch to white (brightfield).
+
+## WhiteBalanceRefusal
+
+*Enum*
+
+```swift
+enum WhiteBalanceRefusal
+```
+
+Why `CameraEngine.balanceWhite(at:upTo:)` left the white balance as it was.
+
+### init(rawValue:)
+
+```swift
+init?(rawValue: String)
+```
+
+### WhiteBalanceRefusal.coloured
+
+```swift
+case coloured
+```
+
+The patch has a colour that a lamp does not give to a grey surface, or the camera's gains leave one channel with less than half the light of another.
+
+### WhiteBalanceRefusal.tooBright
+
+```swift
+case tooBright
+```
+
+In at least one frame more than 5% of the patch's pixels were full, so their colour is lost.
+
+### WhiteBalanceRefusal.tooDark
+
+```swift
+case tooDark
+```
+
+No channel of the patch reaches 50 of 255, so its colour is mostly noise.
 
 ## WhiteBalanceSnapshot
 

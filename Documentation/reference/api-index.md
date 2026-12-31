@@ -62,8 +62,10 @@ in the table below to find its file.
 | `WhiteBalanceGains` | [calibration.md](calibration.md) |
 | `WhiteBalanceMode` | [camera-settings.md](camera-settings.md) |
 | `WhiteBalancePreset` | [camera-settings.md](camera-settings.md) |
+| `WhiteBalanceRefusal` | [calibration.md](calibration.md) |
 | `WhiteBalanceSnapshot` | [calibration.md](calibration.md) |
 | `WhiteBalanceState` | [frames.md](frames.md) |
+| `WhiteBalanceStep` | [calibration.md](calibration.md) |
 
 ## SECTION: BY CLUSTER
 
@@ -72,7 +74,7 @@ in the table below to find its file.
 - [Configuration](configuration.md): `OpenConfiguration`, `SessionCapabilities`, `PhotoQualityPrioritization`, `FrameRateRange`, `StreamConfiguration`, `Size`, `Rect`
 - [Camera Settings](camera-settings.md): `CameraSettings`, `CameraMode`, `WhiteBalanceMode`, `WhiteBalancePreset`, `CameraPosition`
 - [Image Processing](image-processing.md): `ProcessingParameters`
-- [Calibration](calibration.md): `CalibrationResult`, `CalibrationSample`, `WhiteBalanceSnapshot`, `RgbSample`, `WhiteBalanceGains`, `BlackPointDebug`, `BlackPointChannelStats`
+- [Calibration](calibration.md): `CalibrationResult`, `CalibrationSample`, `WhiteBalanceStep`, `WhiteBalanceRefusal`, `WhiteBalanceSnapshot`, `RgbSample`, `WhiteBalanceGains`, `BlackPointDebug`, `BlackPointChannelStats`
 - [Recording](recording.md): `RecordingOptions`, `RecordingStart`, `RecordingState`, `PhotosDestination`
 - [Stills](stills.md): `StillCaptureOutput`
 - [Session State](session-state.md): `SessionState`, `StreamId`
