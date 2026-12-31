@@ -286,59 +286,19 @@ case sessionLifecycleTimeout
 case settingsConflict(reason: String)
 ```
 
-### EngineError.whiteBalanceCalibrationFailed(cause:reason:)
-
-```swift
-case whiteBalanceCalibrationFailed(cause: WhiteBalanceCalibrationFailure, reason: String)
-```
-
-A `calibrateWhite()` call could not sample a patch. Choose a message or an action by `cause`. The `reason` is a full sentence for the operator.
-
 ### EngineError.whiteBalanceNotCalibrated
 
 ```swift
 case whiteBalanceNotCalibrated
 ```
 
-`enableWhiteBalance()` / `enableWhitePoint()` was called before a white reference was calibrated (or while white balance is in auto, where a software residual can't sit on moving hardware gains). Run `calibrateWhite()` first.
+`enableWhiteBalance()` / `enableWhitePoint()` was called before a white patch was calibrated (or, for the white balance, while it is in auto, where a software residual can't sit on moving hardware gains). Run `calibrateWhitePatch(at:)` first.
 
 ### errorDescription
 
 ```swift
 var errorDescription: String? { get }
 ```
-
-## WhiteBalanceCalibrationFailure
-
-*Enum*
-
-```swift
-enum WhiteBalanceCalibrationFailure
-```
-
-Why `calibrateWhite()` could not sample a patch.
-
-### init(rawValue:)
-
-```swift
-init?(rawValue: String)
-```
-
-### WhiteBalanceCalibrationFailure.invalidPoint
-
-```swift
-case invalidPoint
-```
-
-A coordinate of the sample point is not a number.
-
-### WhiteBalanceCalibrationFailure.noFreshFrame
-
-```swift
-case noFreshFrame
-```
-
-The camera delivered no new frame to sample.
 
 ## MetalError
 

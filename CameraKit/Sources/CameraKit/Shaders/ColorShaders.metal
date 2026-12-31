@@ -42,9 +42,9 @@ struct ColorUniform {
     //     b = −a · blackPoint                 (so black is subtracted FIRST, then gained)
     //
     // Each op is gated by its own toggle host-side, substituting its identity value
-    // when off (blackPoint→0, chroma→1, level→1); white-point level is additionally
-    // gated by chroma (D4 — "level without chroma" is inert). All-off ⇒ a=1, b=0 and
-    // `normalizeEnabled` is 0 so this block is skipped entirely (see the kernel).
+    // when off (blackPoint→0, chroma→1, level→1). The level does not depend on chroma.
+    // All-off ⇒ a=1, b=0 and `normalizeEnabled` is 0 so this block is skipped entirely
+    // (see the kernel).
     //
     // Individual scalars (NOT float3) so the host/shader byte layout is identical for
     // `setBytes` (no float3 16-byte alignment surprises).
@@ -109,8 +109,8 @@ static inline float3 gradePixel(float3 c, constant ColorUniform& u) {
     //    whole block, leaving `c` untouched. This is the real identity guarantee —
     //    the half-float sRGB round-trip is NOT bit-exact and BT.601 can hand us
     //    out-of-gamut values, so even a "no-op" (a=1,b=0) round-trip would perturb
-    //    pixels. Host sets the gate iff black point OR chroma is on (an orphan white
-    //    point is inert, so it must not trip the gate).
+    //    pixels. Host sets the gate iff black point or chroma is on, or a white-point
+    //    level other than 1.
     if (u.normalizeEnabled != 0) {
         // gamma → linear (c is gamma-encoded R'G'B' from the BT.601 decode pass)
         float3 lin = float3(srgbToLinear(c.r), srgbToLinear(c.g), srgbToLinear(c.b));

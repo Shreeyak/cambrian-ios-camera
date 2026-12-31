@@ -4,11 +4,10 @@ import Testing
 
 /// linear-normalization-stage §9.1: auto/manual WB-normalization gating.
 ///
-/// The WB chroma residual and the white-point level (`gateWBNormalization`) apply
-/// only when white balance is LOCKED (`.locked`/`.manual`). In auto WB they are
-/// forced off — a software residual would chase the continuously-moving hardware
-/// gains — and only the enable toggles change, never the stored coefficients, so
-/// re-locking re-activates the last calibration without recomputing.
+/// The WB chroma residual (`gateWBNormalization`) applies only when white balance is
+/// LOCKED (`.locked`/`.manual`). In auto WB it is forced off — a software residual would
+/// chase the continuously-moving hardware gains — and only its toggle changes, never the
+/// stored coefficients. The white-point level does not depend on the white balance.
 @Suite("WBNormalizationGatingTests")
 struct WBNormalizationGatingTests {
 
@@ -35,17 +34,17 @@ struct WBNormalizationGatingTests {
         }
     }
 
-    @Test func autoForcesChromaAndWhitePointOff() {
+    @Test func autoForcesChromaOffAndKeepsTheWhitePoint() {
         let g = CameraEngine.gateWBNormalization(calibrated(), wbMode: .auto)
         #expect(g.wbChromaEnabled == false)
-        #expect(g.whitePointEnabled == false)
+        #expect(g.whitePointEnabled == true)
     }
 
     @Test func nilModeIsTreatedAsNotLocked() {
-        // An unknown (nil) mode is not `.locked`/`.manual`, so it gates off.
+        // An unknown (nil) mode is not `.locked`/`.manual`, so it gates chroma off.
         let g = CameraEngine.gateWBNormalization(calibrated(), wbMode: nil)
         #expect(g.wbChromaEnabled == false)
-        #expect(g.whitePointEnabled == false)
+        #expect(g.whitePointEnabled == true)
     }
 
     @Test func gatingChangesOnlyTogglesNotCoefficients() {

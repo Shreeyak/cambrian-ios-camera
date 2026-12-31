@@ -58,6 +58,12 @@ struct PatchStatistics: Sendable, Hashable {
         return total > 0 ? Double(dropped) / Double(total) : 1
     }
 
+    /// Whether too much of the patch is left out, and most of that for too little light in a channel.
+    var isUnlit: Bool {
+        droppedShare > Self.mostDroppedShare
+            && PatchSamples.fault(bright: bright, dark: dark, coloured: coloured) != .tooBright
+    }
+
     /// The mean light of the kept pixels, or `nil` when none is kept.
     var meanLight: RgbSample? {
         func mean(_ histogram: [Int]) -> Double? {
@@ -79,7 +85,7 @@ struct LumaPeak: Sendable, Hashable {
     /// The standard deviation of the smoothing, in steps of 255.
     private static let sigma = 2.0
     /// How far from the peak a pixel still counts as part of it, in steps of 255.
-    private static let reach = 10
+    static let reach = 10
 
     /// The brightness, from 0 to 255.
     let value: Int
@@ -123,16 +129,26 @@ struct WhiteLevelSearch: Sendable {
     private static let leastPeak = 128
     private static let leastShare = 0.4
 
-    /// The highest peak so far, which is the brightest moment of a flickering lamp.
-    private(set) var peak: LumaPeak?
+    /// The largest share that a peak at each brightness had, over the frames.
+    private var shares: [Int: Double] = [:]
     private var drops = (bright: 0, dark: 0, coloured: 0)
+
+    /// The highest peak so far, which is the brightest moment of a flickering lamp.
+    ///
+    /// Its share is the largest of the frames that are as bright, to within the width of a peak. The edge of the lamp's
+    /// dark band can lie in the patch in one of them and not in another.
+    var peak: LumaPeak? {
+        guard let highest = shares.keys.max() else { return nil }
+        let share = shares.filter { $0.key >= highest - LumaPeak.reach }.values.max() ?? 0
+        return LumaPeak(value: highest, share: share)
+    }
 
     mutating func take(_ frame: PatchStatistics) {
         drops.bright += frame.bright
         drops.dark += frame.dark
         drops.coloured += frame.coloured
         guard let found = LumaPeak(histogram: frame.luma) else { return }
-        if found.value > (peak?.value ?? -1) { peak = found }
+        shares[found.value] = max(shares[found.value] ?? 0, found.share)
     }
 
     /// The level and the peak it lifts to 200 of 255.
@@ -151,13 +167,15 @@ struct WhiteLevelSearch: Sendable {
         return (Self.level(lifting: value), value)
     }
 
-    /// The BT.601 luma, from 0 to 1, of a gamma-encoded colour after factors on its light.
-    static func luma(of spot: RgbSample, times chroma: RgbSample) -> Double {
-        func corrected(_ value: Double, _ factor: Double) -> Double {
-            CalibrationCompute.linearToSrgb(min(CalibrationCompute.srgbToLinear(value) * factor, 1))
+    /// The BT.601 luma, from 0 to 1, of a gamma-encoded colour after a black point and factors on its light, as the
+    /// shader applies them.
+    static func luma(of spot: RgbSample, above black: RgbSample, times chroma: RgbSample) -> Double {
+        func corrected(_ value: Double, _ black: Double, _ factor: Double) -> Double {
+            let light = (CalibrationCompute.srgbToLinear(value) - black) * factor
+            return CalibrationCompute.linearToSrgb(min(max(light, 0), 1))
         }
-        return 0.299 * corrected(spot.r, chroma.r) + 0.587 * corrected(spot.g, chroma.g)
-            + 0.114 * corrected(spot.b, chroma.b)
+        return 0.299 * corrected(spot.r, black.r, chroma.r) + 0.587 * corrected(spot.g, black.g, chroma.g)
+            + 0.114 * corrected(spot.b, black.b, chroma.b)
     }
 
     /// The factor on the light that lifts a gamma-encoded value to 200 of 255, from 1 to 2.
