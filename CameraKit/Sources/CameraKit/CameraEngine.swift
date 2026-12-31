@@ -2014,7 +2014,8 @@ public actor CameraEngine {
     /// corrections are then as before, and the call throws `CancellationError`. To let the
     /// operator undo a balance that succeeded, keep a `whiteBalanceSnapshot()` from before.
     ///
-    /// It takes about 0.4 s for each reading at 30 frames per second, so at most 1.5 s.
+    /// It takes one to three readings of about ten frames, but of at least 0.2 s: up to 1.5 s
+    /// at 30 frames per second and 7 s at 5.
     ///
     /// - Parameters:
     ///   - samplePoint: Centre of the patch, as in `calibrateWhite(whitePoint:at:)`. `nil` is

@@ -36,6 +36,7 @@
 		61ADB21ABA98FD7E78330BED /* ConfigurableFrameRateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3FEFFBE1471D8F954030266F /* ConfigurableFrameRateTests.swift */; };
 		65C3457B534FADC112FCE8C1 /* FrameTransportTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78402D99B03CA84160E7CD10 /* FrameTransportTests.swift */; };
 		67E127F815AF0C4C7A2EFFBC /* WBNormalizationGatingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F24FFEBB4EA2A25FF7371F67 /* WBNormalizationGatingTests.swift */; };
+		683B7A8E1E5697414DD18758 /* WhiteBalanceSearchTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51990D50814EF12615071010 /* WhiteBalanceSearchTests.swift */; };
 		6C143EC9F558E2F804A06CA5 /* Stage12Tests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 90F0F0412724352774BCA98D /* Stage12Tests.swift */; };
 		77130A3C90956CD9E971F6BE /* ErrorDescriptionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB54EC1745C95B4BBB525A97 /* ErrorDescriptionTests.swift */; };
 		7E9E0F8C44602E8AF076C381 /* TestProgressLog.swift in Sources */ = {isa = PBXBuildFile; fileRef = DABEEEB1238FBD1FD99E0F73 /* TestProgressLog.swift */; };
@@ -127,6 +128,7 @@
 		41B5C08ABF73F3F47F010206 /* ViewModel.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ViewModel.swift; sourceTree = "<group>"; };
 		45007E7AF3327300AB0630E3 /* Stage02Tests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Stage02Tests.swift; sourceTree = "<group>"; };
 		4D88C5072FC744614C4BA75E /* ControlEnablement.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ControlEnablement.swift; sourceTree = "<group>"; };
+		51990D50814EF12615071010 /* WhiteBalanceSearchTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = WhiteBalanceSearchTests.swift; sourceTree = "<group>"; };
 		58A316EE7A8B88A4493811AC /* CannyConsumer.h */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.h; path = CannyConsumer.h; sourceTree = "<group>"; };
 		5EFB03F3C0D7F3BC4CD6085E /* SessionStateMachineTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SessionStateMachineTests.swift; sourceTree = "<group>"; };
 		6B41F4786693B0AE021B2232 /* Stage13CalibrationTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Stage13CalibrationTests.swift; sourceTree = "<group>"; };
@@ -252,6 +254,7 @@
 				1E8727F22FB677D59C49F2D3 /* RecordingSizeAndTrackerEdgeTests.swift */,
 				F1D252AF1DB1558D304E96C7 /* RecoveryReopenDeviceTests.swift */,
 				C77A7B96E1CF2D206CF036C8 /* SettingsLimitsTests.swift */,
+				51990D50814EF12615071010 /* WhiteBalanceSearchTests.swift */,
 			);
 			name = CameraKitTests;
 			path = ../CameraKit/Tests/CameraKitTests;
@@ -573,6 +576,7 @@
 				97C9CAC9A5F269478707E6E6 /* RecordingSizeAndTrackerEdgeTests.swift in Sources */,
 				CEA780D8407D4AAE57123E81 /* RecoveryReopenDeviceTests.swift in Sources */,
 				38FED6BE62DE925D3E99F44A /* SettingsLimitsTests.swift in Sources */,
+				683B7A8E1E5697414DD18758 /* WhiteBalanceSearchTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

@@ -126,10 +126,6 @@ private static func capLogRatio(_ ratio: Float, cap: Float) -> Float {
 let logR = log2(max(ratio, 1e-6))
 let cappedLog = max(-cap, min(cap, logR))
 ⋮----
-static func isNearlyNeutral(_ sample: RgbSample) -> Bool {
-let high = max(sample.r, sample.g, sample.b)
-let low = min(sample.r, sample.g, sample.b)
-⋮----
 static func srgbToLinear(_ c: Double) -> Double {
 ⋮----
 public static func blackPointOffsets(
@@ -194,7 +190,15 @@ public let iterations: Int
 ⋮----
 public let sample: CalibrationSample?
 ⋮----
+public let beforeGains: WhiteBalanceGains?
+⋮----
+public let afterGains: WhiteBalanceGains?
+⋮----
+public let refusal: WhiteBalanceRefusal?
+⋮----
 public init(
+⋮----
+public enum WhiteBalanceStep: String, Sendable, Hashable, CaseIterable {
 ⋮----
 public struct WhiteBalanceSnapshot: Sendable, Hashable {
 ⋮----
@@ -674,21 +678,22 @@ func maxWhiteBalanceGain() async throws -> Float {
 ⋮----
 func grayWorldDeviceWBGains() async throws -> WhiteBalanceGains {
 ⋮----
-func freshGrayWorldDeviceWBGains() async throws -> WhiteBalanceGains {
-⋮----
 func awaitWBSettled() async {
 ⋮----
 func setWBPreset(_ preset: WhiteBalancePreset) async throws {
 ⋮----
 let tApply: CMTime
 ⋮----
-func applyManualGainsAndAwait(
+private func lockGains(_ gains: WhiteBalanceGains) async throws -> CMTime {
+⋮----
+let applied = await device.setWhiteBalanceModeLockedToGainsAwaitingApply(gains)
 ⋮----
 private func naturalTap(
 ⋮----
 private func nextNaturalTap(of pipeline: MetalPipeline) async throws -> MetalPipeline.NaturalTap {
 ⋮----
-let deadline = ContinuousClock.now + .seconds(1)
+let fps = max(1, cameraSession?.lockedFps ?? Constants.frameRateTargetFPS)
+let deadline = ContinuousClock.now + .seconds(max(1, 3 / Double(fps)))
 ⋮----
 func awaitAESettled() async {
 ⋮----
@@ -696,37 +701,87 @@ public func calibrateWhite(whitePoint: Bool = true) async throws -> CalibrationR
 ⋮----
 public func calibrateWhite(
 ⋮----
+public func balanceWhite(
+⋮----
+private func calibrateWhite(
+⋮----
 let task = Task<CalibrationResult, Error> { [self] in
 ⋮----
-let region = CalibrationSample.region(around: samplePoint, in: pipeline.outputSize)
-var previous: WhiteBalanceSnapshot?
-⋮----
-let beforeTap = try await nextNaturalTap(of: pipeline)
-let before = try await pipeline.samplePatch(region, of: beforeTap)
-⋮----
 let maxGain = try await maxWhiteBalanceGain()
+let earlier = try await earlierWhiteBalance(maxGain: maxGain)
 ⋮----
-let raw = try await freshGrayWorldDeviceWBGains()
+private func searchWhite(
 ⋮----
-var gains = WhiteBalanceGains(
+var search = search
+let first = try await readPatch(region, at: earlier.gains, of: pipeline)
+var latest = first
+var step = search.take(first)
 ⋮----
-var tap = try await applyManualGainsAndAwait(gains, of: pipeline)
-var iterations = 1
+var found = first
+var refusal: WhiteBalanceRefusal?
 ⋮----
-let patch = try await pipeline.samplePatch(region, of: tap)
+/// Reads a square of the image at `gains`, from enough frames for a steady median.
+private func readPatch(
 ⋮----
-let next = CalibrationCompute.grayWorldGains(sample: patch, current: gains, maxGain: maxGain)
+// Remembered at once, so that a change of other settings meanwhile does not
+// return the camera to automatic white balance or to the earlier gains.
+⋮----
+var tap = try await naturalTap(appliedAt: lockGains(gains), of: pipeline)
+⋮----
+var samples = PatchSamples()
+⋮----
+let spot = samples.median
+⋮----
+/// Stores the gains of `reading`, and the corrections up to `lastStep` for what they leave.
+private func keepWhite(_ reading: WhiteBalanceSearch.Reading, upTo lastStep: WhiteBalanceStep) async throws {
 ⋮----
 var manual = CameraSettings()
 ⋮----
-let afterTap = try await nextNaturalTap(of: pipeline)
-let after = try await pipeline.samplePatch(region, of: afterTap)
-⋮----
-let residual = CalibrationCompute.whiteBalanceResidual(whiteSample: after)
+// §5.1 — decompose the locked white field into the per-channel chroma
+// residual + scalar white-point level and store both. Chroma is enabled now
+// that WB is locked to manual (it neutralizes the residual cast). `lastStep`
+// selects the resulting look: `.whitePoint` = brightfield (white → solid
+// white); `.colourCast` = phase contrast (chroma only, grey preserved).
+// Toggle later without recalibrating via `enableWhitePoint()` /
+// `disableWhitePoint()`.
+let residual = CalibrationCompute.whiteBalanceResidual(whiteSample: reading.spot)
 var proc = currentProcessing ?? .identity
 ⋮----
+/// What a calibration that is refused, cancelled or fails has to bring back.
+private struct EarlierWhiteBalance {
+let state: WhiteBalanceSnapshot
+/// The gains in force, also when automatic white balance had set them.
+let gains: WhiteBalanceGains
+/// What `currentSettings` said, which in automatic white balance can include the gains of an earlier lock.
+let settings: CameraSettings?
+⋮----
+private func earlierWhiteBalance(maxGain: Float) async throws -> EarlierWhiteBalance {
+let state = try await currentWhiteBalance()
+let settings = currentSettings
+⋮----
+let automatic = try await currentDeviceWBGains()
+func supported(_ gain: Float) -> Float { min(maxGain, max(1, gain)) }
+⋮----
+/// Undoes what a calibration changed.
+private func bringBack(_ earlier: EarlierWhiteBalance) async {
+// Remembered before the camera is asked: when a recovery has removed the session,
+// the calls below fail, and the reopen applies what is remembered.
+⋮----
+// Automatic white balance that starts from gains for another colour stops
+// before the picture is neutral, so it gets back the gains it had reached.
+⋮----
+/// Puts a white balance in `currentSettings` without setting it on the camera; `nil` is automatic.
+private func rememberWhiteBalance(_ gains: WhiteBalanceGains?) {
 var settings = currentSettings ?? CameraSettings()
 ⋮----
+/// The white balance in force now, to bring back later with `restoreWhiteBalance(_:)`.
+///
+/// Read it once, before the first `calibrateWhite` that the operator may cancel, and
+/// keep it through further calls: it then undoes all of them together.
+⋮----
+/// - Throws: `EngineError.notOpen` if the camera is not open;
+///   `EngineError.calibrationInProgress` during a calibration or a restore, when the
+///   gains are temporary.
 public func whiteBalanceSnapshot() async throws -> WhiteBalanceSnapshot {
 ⋮----
 private func currentWhiteBalance() async throws -> WhiteBalanceSnapshot {
@@ -734,26 +789,91 @@ private func currentWhiteBalance() async throws -> WhiteBalanceSnapshot {
 let processing = currentProcessing ?? .identity
 let isCalibrated = isWhiteBalanceCalibrated
 ⋮----
+// `.locked` freezes the gains that automatic white balance had reached, and only
+// the device knows those.
+⋮----
 let maxGain = await device.maxWhiteBalanceGain
 func supported(_ gain: Double) -> Float { min(maxGain, max(1, Float(gain))) }
 ⋮----
+/// Brings back a white balance read with `whiteBalanceSnapshot()`: the hardware's mode and
+/// gains, the colour-cast correction and the white point.
+⋮----
+/// Other processing, such as brightness and the black point, is not changed. Gains
+/// that were held by `.locked` come back as `.manual` with the same values.
+⋮----
+/// It works after a calibration that succeeded and after one that threw. During a
+/// calibration it throws: cancel the `Task` that calibrates, which brings back the
+/// white balance from before that call, and wait for it to end.
+⋮----
+/// It returns once the camera uses the gains, after up to 400 ms or four frames,
+/// whichever is longer. Until then the calls
+/// that calibrate, read or change the white balance throw
+/// `EngineError.calibrationInProgress`.
+⋮----
+///   `EngineError.calibrationInProgress` during a calibration or another restore.
 public func restoreWhiteBalance(_ state: WhiteBalanceSnapshot) async throws {
 ⋮----
 private func applyWhiteBalance(_ state: WhiteBalanceSnapshot) async throws {
-⋮----
 var settings = CameraSettings()
 ⋮----
+// Waits until frames carry the gains, so that the correction below does not
+// meet frames of the other calibration.
+⋮----
+/// The software half of a white balance: the colour-cast correction and the white point.
 private func applyWhiteBalanceProcessing(_ state: WhiteBalanceSnapshot) async {
 ⋮----
+/// Calibrates the linear black point from a dark-field readback (linear-normalization-stage).
+⋮----
+/// Reads back the centered sampled patch of the natural (pre-grade) lane —
+/// extracted on the GPU, so calibration never touches the full-frame CPU path —
+/// derives per-channel **linear** offsets (`mean + k·σ` over the near-black
+/// pixels), writes them into `ProcessingParameters.blackPoint{R,G,B}`, and
+/// enables the black point. The shader folds the offset into the normalization
+/// affine pre-grade.
+⋮----
+/// Fails (throwing `EngineError.blackPointCalibrationFailed`) when too little of
+/// the patch is near-black — `keptFraction < Constants.blackPointMinKeptFraction`
+/// — so a sliver of dark pixels on an otherwise bright surface can't drive the
+/// black point. On failure the existing black point is left untouched.
+/// Throws `MetalError.noFrameAvailable` when the camera delivers no new frame within 1 s
+/// or three frames, whichever is longer.
+/// Same exclusive + abort-on-lifecycle contract as `calibrateWhite()`.
+⋮----
+/// Toggle the calibrated black point on/off without recalibrating via
+/// `enableBlackPoint()` / `disableBlackPoint()`; `clearBlackPoint()` discards it.
 public func calibrateBlack() async throws -> BlackPointDebug {
 ⋮----
+// The task returns `CalibrationResult` to share `calibrationTask`'s type;
+// the real payload (BlackPointDebug) is stashed in `lastBlackPointDebug`.
+⋮----
+// opt C: arm the natural tap for the readback, then await a fresh natural.
+⋮----
+// Read back only the centered sampled patch (not the full frame) — the
+// GPU extracts it, so calibration never touches the multi-megapixel CPU
+// path.
 let rb = try await pipeline.readbackNaturalCenterRegion(
 ⋮----
 let debug = CalibrationCompute.blackPointDebug(
 ⋮----
 let keptFraction =
 ⋮----
+// Require most of the patch to be near-black; otherwise a stray sliver
+// of dark pixels on a bright surface would set a bogus black point.
+// Below the floor ⇒ fail with an operator-facing reason; leave any
+// existing black point untouched.
+⋮----
 var next = currentProcessing ?? .identity
+⋮----
+// MARK: - Normalization toggles (independent enable/disable, no resampling)
+//
+// The `calibrate*` procedures above do the full job (sample → compute → enable).
+// These let a caller live with the result afterward: toggle each setting on/off,
+// or clear it, operating only on the already-stored coefficients (no patch
+// resampling). `enable*` throws if the setting was never calibrated. The three
+// settings — WB chroma, white point, black point — map to the fused affine in
+// `ColorUniform.init` (chroma·level → `a`, black point → `b`). White point is a
+// child of chroma: it can't be enabled without it, and disabling chroma disables
+// it too ("level without chroma" is not a valid state — design D4).
 ⋮----
 private var isWhiteBalanceLocked: Bool {
 ⋮----
@@ -873,7 +993,7 @@ func onEncodedBufferReady(_ buffer: CVPixelBuffer, pts: CMTime) async {
 func setGate(_ open: Bool) {
 ⋮----
 /// Waits for the most recently committed command buffer to be scheduled.
-///
+⋮----
 /// Bounds the drain window to FRAME_LATENCY_BUDGET_MS (ADR-09).
 /// No-op if no buffer has been committed yet this session.
 /// Synchronous so that a pipeline swap that drains first cannot be interleaved.
@@ -969,6 +1089,7 @@ func onSessionEvent(_ event: CameraSession.SessionEvent) async {
 ⋮----
 let err = CameraError(code: .cameraAccessError, message: msg, isFatal: false)
 ```
+
 ## File: CameraKit/Sources/CameraKit/CameraEngineProtocol.swift
 ```swift
 public protocol CameraEngineProtocol: Actor {
@@ -1589,6 +1710,8 @@ func awaitWBSettled() async {
 ⋮----
 private enum WBApplyKind {
 ⋮----
+func whiteBalanceApplyDeadline(frameDuration: CMTime) -> Duration {
+⋮----
 private func wbApplyAwait(
 ⋮----
 nonisolated(unsafe) let dev = avDevice
@@ -1597,6 +1720,8 @@ let resumed = ManagedAtomic<Bool>(false)
 let resumeOnce: @Sendable (CMTime) -> Bool = { t in
 ⋮----
 let kindLabel: String =
+⋮----
+let deadline = whiteBalanceApplyDeadline(frameDuration: dev.activeVideoMaxFrameDuration)
 ⋮----
 private func focusApplyAwait(
 ⋮----
@@ -1670,9 +1795,7 @@ static let blackPointMinKeptFraction: Double = 0.4
 ⋮----
 static let wbGrayWorldLogCap: Float = 0.25
 ⋮----
-static let wbPatchNeutralSpread: Double = 0.02
-⋮----
-static let wbPatchMaxIterations: Int = 8
+static let wbSettleFrames: Int = 2
 ⋮----
 static let frameLatencyBudgetMs: Int = 33
 ⋮----
@@ -2161,6 +2284,9 @@ let curShorter = min(captureSize.width, captureSize.height)
 let scaled = Int(
 ⋮----
 func samplePatch(_ region: Rect, of tap: NaturalTap) async throws -> RgbSample {
+⋮----
+func measurePatch(
+⋮----
 let tex = tap.texture
 let patchSize = region.width
 ⋮----
@@ -2175,6 +2301,9 @@ let trimCount = Int(Double(count) * Constants.centerPatchTrimRatio)
 let r = trimmedMean(buffer: bufR, count: count, trim: trimCount)
 let g = trimmedMean(buffer: bufG, count: count, trim: trimCount)
 let b = trimmedMean(buffer: bufB, count: count, trim: trimCount)
+let channels = [bufR, bufG, bufB].map { $0.contents().bindMemory(to: Float.self, capacity: count) }
+let fullValue = Float(WhiteBalanceSearch.fullValue)
+let fullCount = (0..<count).count(where: { index in channels.contains { $0[index] >= fullValue } })
 ⋮----
 func dispatchCenterPatchOnNatural() async throws -> RgbSample {
 ⋮----
@@ -2866,3 +2995,103 @@ public func disarmAll() {
 public static func disarmAll(_ pair: WatchdogPair) { pair.disarmAll() }
 ```
 
+## File: CameraKit/Sources/CameraKit/WhiteBalanceSearch.swift
+```swift
+public enum WhiteBalanceRefusal: String, Sendable, Hashable, CaseIterable {
+⋮----
+struct PatchSamples: Sendable {
+private static let leastFrames = 6
+private static let leastNs: Int64 = 200_000_000
+⋮----
+private(set) var colours: [RgbSample] = []
+⋮----
+private(set) var fullShare = 0.0
+private(set) var firstNs: Int64 = 0
+private(set) var lastNs: Int64 = 0
+⋮----
+mutating func add(_ colour: RgbSample, fullShare: Double, atNs timestampNs: Int64) {
+⋮----
+var isEnough: Bool { colours.count >= Self.leastFrames && lastNs - firstNs >= Self.leastNs }
+⋮----
+var median: RgbSample {
+func median(_ channel: KeyPath<RgbSample, Double>) -> Double {
+let values = colours.map { $0[keyPath: channel] }.sorted()
+⋮----
+var greenRange: ClosedRange<Double> {
+let greens = colours.map(\.g)
+⋮----
+struct WhiteBalanceSearch: Sendable {
+⋮----
+struct Reading: Sendable, Hashable {
+let gains: WhiteBalanceGains
+⋮----
+let spot: RgbSample
+⋮----
+let fullShare: Double
+⋮----
+let timestampNs: Int64
+⋮----
+var cast: Double {
+let high = max(spot.r, spot.g, spot.b)
+⋮----
+var fault: WhiteBalanceRefusal? {
+⋮----
+var isNeutral: Bool { fault == nil && cast <= WhiteBalanceSearch.neutralCast }
+⋮----
+enum Step: Sendable, Hashable {
+⋮----
+static let neutralCast = 0.04
+⋮----
+static let fullValue = 249.5 / 255
+private static let mostFullShare = 0.05
+⋮----
+private static let darkValue = 50.0 / 255
+⋮----
+private static let leastLightShare = 0.5
+⋮----
+private static let mostGreenShift = 2.0
+⋮----
+private static let leastChannelShare = 0.28
+⋮----
+private static let mostChanges = 2
+⋮----
+private static let mostPerChange = 2.0
+⋮----
+private static let leastValue = 1.0 / 255
+⋮----
+private let maxGain: Float
+private let refusesUnsuitable: Bool
+private var best: Reading?
+⋮----
+private(set) var changes = 0
+⋮----
+init(maxGain: Float, refusesUnsuitable: Bool) {
+⋮----
+mutating func take(_ reading: Reading) -> Step {
+⋮----
+let next = gains(after: reading)
+⋮----
+private func finish(with reading: Reading, otherwise refusal: WhiteBalanceRefusal) -> Step {
+let light = Self.light(of: reading.spot)
+let share = min(light.r, light.g, light.b) / max(light.r, light.g, light.b)
+⋮----
+private func gains(after reading: Reading) -> WhiteBalanceGains {
+let spot = reading.spot
+let mean = (spot.r + spot.g + spot.b) / 3
+func moved(_ gain: Float, _ value: Double) -> Double {
+let ratio = mean / max(value, Self.leastValue)
+⋮----
+let red = moved(reading.gains.red, spot.r)
+let green = moved(reading.gains.green, spot.g)
+let blue = moved(reading.gains.blue, spot.b)
+let least = min(red, green, blue)
+func supported(_ gain: Double) -> Float { min(maxGain, max(1, Float(gain / least))) }
+⋮----
+static func isColoured(_ spot: RgbSample) -> Bool {
+let light = light(of: spot)
+let greenShift = light.g / (light.r * light.b).squareRoot()
+let darkest = max(min(spot.r, spot.g, spot.b), leastValue)
+let brightest = max(spot.r, spot.g, spot.b, leastValue)
+⋮----
+private static func light(of spot: RgbSample) -> RgbSample {
+```

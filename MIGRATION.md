@@ -369,8 +369,8 @@ These land in `v2.3.0`.
   another colour two changes of the gains may not reach neutral; the colour-cast correction
   removes the rest, and a second call brings the gains closer. A dark or clipped patch keeps
   the gains.
-- **A calibration takes longer**: about 0.4 s for each reading at 30 frames per second, so
-  0.4 to 1.5 s in all.
+- **A calibration takes one to three readings of about ten frames**: 0.4 to 1.5 s at 30
+  frames per second, and 2 to 7 s at 5.
 - **Fields of `CalibrationResult` that mean something else now**, in Swift and in Dart:
   - `converged` is `true` when the gains alone brought the patch within 4% of neutral
     (previously 2%). A calibration without a sample point is measured too (previously always

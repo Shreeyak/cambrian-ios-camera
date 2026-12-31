@@ -55,8 +55,8 @@ if let sample = result.sample {
   most twice to bring it within 4% of neutral. It uses the gains with the best reading, and
   the colour-cast correction removes the rest.
 - Each reading is the median of at least six frames over at least 0.2 s, so a lamp that
-  flickers with the mains does not mislead it. At 30 frames per second a reading takes about
-  0.4 s, and a calibration 0.4 to 1.5 s.
+  flickers with the mains does not mislead it. A calibration takes one to three readings of
+  about ten frames: 0.4 to 1.5 s at 30 frames per second, and 2 to 7 s at 5.
 - ``CalibrationResult/before`` and ``CalibrationResult/after`` are measured on the image
   before CameraKit's own corrections, so an earlier calibration does not affect a new one.
 
