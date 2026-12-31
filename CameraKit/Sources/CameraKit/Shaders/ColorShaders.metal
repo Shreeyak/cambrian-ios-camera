@@ -173,6 +173,49 @@ kernel void colorTransform(texture2d<float, access::read>  inTex  [[texture(0)]]
     outTex.write(float4(gradePixel(srgb.rgb, u), srgb.a), gid);
 }
 
+// Mirrors `struct PatchUniform` in MetalPipeline.swift.
+struct PatchUniform {
+    uint  originX;        // top-left pixel of the patch
+    uint  originY;
+    float brightValue;    // from this value on, a channel is full or close to it
+    float darkValue;      // below this value, a channel is noise
+    float colouredValue;  // a left-out dark pixel this bright is coloured
+};
+
+// patchStatistics — counts the pixels of a patch of `natural` for a white
+// calibration. `counts` holds, in the order of `PatchStatistics` in
+// PatchStatistics.swift: the pixels left out as bright, dark and coloured; then
+// for the others 1024 bins each of red, green and blue as delivered; then 256
+// bins of BT.601 luma after the corrections `u`.
+//
+// Dispatch: one thread per pixel of the patch. `counts` starts at zero.
+kernel void patchStatistics(texture2d<float, access::read> inTex  [[texture(0)]],
+                            device   atomic_uint*          counts [[buffer(0)]],
+                            constant PatchUniform&         patch  [[buffer(1)]],
+                            constant ColorUniform&         u      [[buffer(2)]],
+                            uint2 gid [[thread_position_in_grid]])
+{
+    float3 c = inTex.read(gid + uint2(patch.originX, patch.originY)).rgb;
+    float high = max3(c.r, c.g, c.b);
+    float low = min3(c.r, c.g, c.b);
+    if (high >= patch.brightValue) {
+        atomic_fetch_add_explicit(&counts[0], 1, memory_order_relaxed);
+        return;
+    }
+    if (low < patch.darkValue) {
+        uint reason = high < patch.colouredValue ? 1 : 2;
+        atomic_fetch_add_explicit(&counts[reason], 1, memory_order_relaxed);
+        return;
+    }
+    uint3 bins = uint3(round(clamp(c, 0.0, 1.0) * 1023.0));
+    atomic_fetch_add_explicit(&counts[3 + bins.r], 1, memory_order_relaxed);
+    atomic_fetch_add_explicit(&counts[3 + 1024 + bins.g], 1, memory_order_relaxed);
+    atomic_fetch_add_explicit(&counts[3 + 2048 + bins.b], 1, memory_order_relaxed);
+    float luma = dot(gradePixel(c, u), float3(0.299, 0.587, 0.114));
+    uint lumaBin = uint(round(clamp(luma, 0.0f, 1.0f) * 255.0f));
+    atomic_fetch_add_explicit(&counts[3 + 3072 + lumaBin], 1, memory_order_relaxed);
+}
+
 // ---------------------------------------------------------------------------
 // Fused decode → grade → pack (kernel-fusion optimization)
 // ---------------------------------------------------------------------------

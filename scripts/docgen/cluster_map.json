@@ -3,15 +3,15 @@
   "clusters": {
     "camera-engine": ["CameraEngine", "CameraEngineProtocol"],
     "lifecycle": ["AppLifecyclePhase"],
-    "configuration": ["OpenConfiguration", "SessionCapabilities", "PhotoQualityPrioritization", "FrameRateRange", "StreamConfiguration", "Size", "Rect"],
+    "configuration": ["OpenConfiguration", "SessionCapabilities", "PhotoQualityPrioritization", "FrameRateRange", "BinningPreference", "StreamConfiguration", "Size", "Rect"],
     "camera-settings": ["CameraSettings", "CameraMode", "WhiteBalanceMode", "WhiteBalancePreset", "CameraPosition"],
     "image-processing": ["ProcessingParameters"],
-    "calibration": ["CalibrationResult", "CalibrationSample", "WhiteBalanceStep", "WhiteBalanceRefusal", "WhiteBalanceSnapshot", "RgbSample", "WhiteBalanceGains","BlackPointDebug", "BlackPointChannelStats"],
+    "calibration": ["WhiteCalibrationResult", "WhiteCalibration", "WhiteCalibrationRefusal", "CalibrationSample", "WhiteBalanceSnapshot", "RgbSample", "WhiteBalanceGains","BlackPointDebug", "BlackPointChannelStats"],
     "recording": ["RecordingOptions", "RecordingStart", "RecordingState", "PhotosDestination"],
     "stills": ["StillCaptureOutput"],
     "session-state": ["SessionState", "StreamId"],
     "frames": ["FrameResult", "CameraFrameMetadata", "FrameExposure", "DeviceReading", "FocusState", "WhiteBalanceState", "ExposureState", "CaptureMetadata", "ProcessingMetadata", "FrameDeliveryStats"],
-    "errors": ["CameraError", "ErrorCode", "EngineError", "WhiteBalanceCalibrationFailure", "MetalError", "RecordingError", "StillCaptureError"],
+    "errors": ["CameraError", "ErrorCode", "EngineError", "MetalError", "RecordingError", "StillCaptureError"],
     "permissions": ["CameraPermissionStatus"],
     "consumers": ["ConsumerRegistry", "ConsumerToken", "PixelSinkCallbacks"],
     "logging": ["CameraKitLog"]

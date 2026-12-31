@@ -163,6 +163,20 @@ enum class CameraErrorCode(val raw: Int) {
   }
 }
 
+enum class WhiteRefusalCode(val raw: Int) {
+  TOO_BRIGHT(0),
+  TOO_DARK(1),
+  NO_CLEAR_PEAK(2),
+  COLOURED(3),
+  NO_NEW_PICTURE(4);
+
+  companion object {
+    fun ofRaw(raw: Int): WhiteRefusalCode? {
+      return values().firstOrNull { it.raw == raw }
+    }
+  }
+}
+
 /** Generated class from Pigeon that represents data sent in messages. */
 data class PSize (
   val width: Long,
@@ -579,29 +593,101 @@ data class RgbSample (
   }
 }
 
-/** Generated class from Pigeon that represents data sent in messages. */
-data class CalibrationResult (
-  val before: RgbSample,
-  val after: RgbSample,
-  val converged: Boolean,
-  val iterations: Long
+/**
+ * The values that one patch gave, and where it was, in output pixels.
+ *
+ * Generated class from Pigeon that represents data sent in messages.
+ */
+data class WhiteCalibration (
+  val gainR: Double,
+  val gainG: Double,
+  val gainB: Double,
+  val chroma: RgbSample,
+  val level: Double,
+  val spot: RgbSample,
+  val peak: Double,
+  val gainChanges: Long,
+  val patch: PRect
 )
  {
   companion object {
-    fun fromList(pigeonVar_list: List<Any?>): CalibrationResult {
-      val before = pigeonVar_list[0] as RgbSample
-      val after = pigeonVar_list[1] as RgbSample
-      val converged = pigeonVar_list[2] as Boolean
-      val iterations = pigeonVar_list[3] as Long
-      return CalibrationResult(before, after, converged, iterations)
+    fun fromList(pigeonVar_list: List<Any?>): WhiteCalibration {
+      val gainR = pigeonVar_list[0] as Double
+      val gainG = pigeonVar_list[1] as Double
+      val gainB = pigeonVar_list[2] as Double
+      val chroma = pigeonVar_list[3] as RgbSample
+      val level = pigeonVar_list[4] as Double
+      val spot = pigeonVar_list[5] as RgbSample
+      val peak = pigeonVar_list[6] as Double
+      val gainChanges = pigeonVar_list[7] as Long
+      val patch = pigeonVar_list[8] as PRect
+      return WhiteCalibration(gainR, gainG, gainB, chroma, level, spot, peak, gainChanges, patch)
     }
   }
   fun toList(): List<Any?> {
     return listOf(
-      before,
-      after,
-      converged,
-      iterations,
+      gainR,
+      gainG,
+      gainB,
+      chroma,
+      level,
+      spot,
+      peak,
+      gainChanges,
+      patch,
+    )
+  }
+}
+
+/**
+ * Why a white calibration changed nothing, in words for the operator.
+ *
+ * Generated class from Pigeon that represents data sent in messages.
+ */
+data class WhiteCalibrationRefusal (
+  val code: WhiteRefusalCode,
+  val message: String,
+  val advice: String
+)
+ {
+  companion object {
+    fun fromList(pigeonVar_list: List<Any?>): WhiteCalibrationRefusal {
+      val code = pigeonVar_list[0] as WhiteRefusalCode
+      val message = pigeonVar_list[1] as String
+      val advice = pigeonVar_list[2] as String
+      return WhiteCalibrationRefusal(code, message, advice)
+    }
+  }
+  fun toList(): List<Any?> {
+    return listOf(
+      code,
+      message,
+      advice,
+    )
+  }
+}
+
+/**
+ * Exactly one of the two is set.
+ *
+ * Generated class from Pigeon that represents data sent in messages.
+ */
+data class WhiteCalibrationResult (
+  val calibration: WhiteCalibration? = null,
+  val refusal: WhiteCalibrationRefusal? = null
+)
+ {
+  companion object {
+    fun fromList(pigeonVar_list: List<Any?>): WhiteCalibrationResult {
+      val calibration = pigeonVar_list[0] as WhiteCalibration?
+      val refusal = pigeonVar_list[1] as WhiteCalibrationRefusal?
+      return WhiteCalibrationResult(calibration, refusal)
+    }
+  }
+  fun toList(): List<Any?> {
+    return listOf(
+      calibration,
+      refusal,
     )
   }
 }
@@ -673,76 +759,91 @@ private open class cambrian_ios_camera_apiPigeonCodec : StandardMessageCodec() {
         }
       }
       137.toByte() -> {
-        return (readValue(buffer) as? List<Any?>)?.let {
-          PSize.fromList(it)
+        return (readValue(buffer) as Long?)?.let {
+          WhiteRefusalCode.ofRaw(it.toInt())
         }
       }
       138.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
-          PRect.fromList(it)
+          PSize.fromList(it)
         }
       }
       139.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
-          OpenConfiguration.fromList(it)
+          PRect.fromList(it)
         }
       }
       140.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
-          PFrameRateRange.fromList(it)
+          OpenConfiguration.fromList(it)
         }
       }
       141.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
-          SessionCapabilities.fromList(it)
+          PFrameRateRange.fromList(it)
         }
       }
       142.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
-          CameraSettings.fromList(it)
+          SessionCapabilities.fromList(it)
         }
       }
       143.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
-          ProcessingParameters.fromList(it)
+          CameraSettings.fromList(it)
         }
       }
       144.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
-          StreamConfiguration.fromList(it)
+          ProcessingParameters.fromList(it)
         }
       }
       145.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
-          FrameResult.fromList(it)
+          StreamConfiguration.fromList(it)
         }
       }
       146.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
-          RecordingOptions.fromList(it)
+          FrameResult.fromList(it)
         }
       }
       147.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
-          RecordingStart.fromList(it)
+          RecordingOptions.fromList(it)
         }
       }
       148.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
-          RecordingStateValue.fromList(it)
+          RecordingStart.fromList(it)
         }
       }
       149.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
-          RgbSample.fromList(it)
+          RecordingStateValue.fromList(it)
         }
       }
       150.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
-          CalibrationResult.fromList(it)
+          RgbSample.fromList(it)
         }
       }
       151.toByte() -> {
+        return (readValue(buffer) as? List<Any?>)?.let {
+          WhiteCalibration.fromList(it)
+        }
+      }
+      152.toByte() -> {
+        return (readValue(buffer) as? List<Any?>)?.let {
+          WhiteCalibrationRefusal.fromList(it)
+        }
+      }
+      153.toByte() -> {
+        return (readValue(buffer) as? List<Any?>)?.let {
+          WhiteCalibrationResult.fromList(it)
+        }
+      }
+      154.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
           CameraError.fromList(it)
         }
@@ -784,64 +885,76 @@ private open class cambrian_ios_camera_apiPigeonCodec : StandardMessageCodec() {
         stream.write(136)
         writeValue(stream, value.raw)
       }
-      is PSize -> {
+      is WhiteRefusalCode -> {
         stream.write(137)
-        writeValue(stream, value.toList())
+        writeValue(stream, value.raw)
       }
-      is PRect -> {
+      is PSize -> {
         stream.write(138)
         writeValue(stream, value.toList())
       }
-      is OpenConfiguration -> {
+      is PRect -> {
         stream.write(139)
         writeValue(stream, value.toList())
       }
-      is PFrameRateRange -> {
+      is OpenConfiguration -> {
         stream.write(140)
         writeValue(stream, value.toList())
       }
-      is SessionCapabilities -> {
+      is PFrameRateRange -> {
         stream.write(141)
         writeValue(stream, value.toList())
       }
-      is CameraSettings -> {
+      is SessionCapabilities -> {
         stream.write(142)
         writeValue(stream, value.toList())
       }
-      is ProcessingParameters -> {
+      is CameraSettings -> {
         stream.write(143)
         writeValue(stream, value.toList())
       }
-      is StreamConfiguration -> {
+      is ProcessingParameters -> {
         stream.write(144)
         writeValue(stream, value.toList())
       }
-      is FrameResult -> {
+      is StreamConfiguration -> {
         stream.write(145)
         writeValue(stream, value.toList())
       }
-      is RecordingOptions -> {
+      is FrameResult -> {
         stream.write(146)
         writeValue(stream, value.toList())
       }
-      is RecordingStart -> {
+      is RecordingOptions -> {
         stream.write(147)
         writeValue(stream, value.toList())
       }
-      is RecordingStateValue -> {
+      is RecordingStart -> {
         stream.write(148)
         writeValue(stream, value.toList())
       }
-      is RgbSample -> {
+      is RecordingStateValue -> {
         stream.write(149)
         writeValue(stream, value.toList())
       }
-      is CalibrationResult -> {
+      is RgbSample -> {
         stream.write(150)
         writeValue(stream, value.toList())
       }
-      is CameraError -> {
+      is WhiteCalibration -> {
         stream.write(151)
+        writeValue(stream, value.toList())
+      }
+      is WhiteCalibrationRefusal -> {
+        stream.write(152)
+        writeValue(stream, value.toList())
+      }
+      is WhiteCalibrationResult -> {
+        stream.write(153)
+        writeValue(stream, value.toList())
+      }
+      is CameraError -> {
+        stream.write(154)
         writeValue(stream, value.toList())
       }
       else -> super.writeValue(stream, value)
@@ -867,7 +980,7 @@ interface CameraEngineHostApi {
   fun captureNaturalPicture(outputPath: String?, photosDestination: PhotosDestination, callback: (Result<String>) -> Unit)
   fun startRecording(options: RecordingOptions, callback: (Result<RecordingStart>) -> Unit)
   fun stopRecording(callback: (Result<String>) -> Unit)
-  fun calibrateWhite(whitePoint: Boolean, callback: (Result<CalibrationResult>) -> Unit)
+  fun calibrateWhitePatch(x: Double, y: Double, callback: (Result<WhiteCalibrationResult>) -> Unit)
   /**
    * Calibrate the linear black point from a dark field. Returns nothing on
    * success; throws (CameraErrorCode.calibrationFailed) when the field isn't
@@ -879,6 +992,7 @@ interface CameraEngineHostApi {
   fun enableWhitePoint(callback: (Result<Unit>) -> Unit)
   fun disableWhitePoint(callback: (Result<Unit>) -> Unit)
   fun clearWhiteBalance(callback: (Result<Unit>) -> Unit)
+  fun clearWhiteLevel(callback: (Result<Unit>) -> Unit)
   fun enableBlackPoint(callback: (Result<Unit>) -> Unit)
   fun disableBlackPoint(callback: (Result<Unit>) -> Unit)
   fun clearBlackPoint(callback: (Result<Unit>) -> Unit)
@@ -1142,12 +1256,13 @@ interface CameraEngineHostApi {
         }
       }
       run {
-        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.cambrian_ios_camera.CameraEngineHostApi.calibrateWhite$separatedMessageChannelSuffix", codec)
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.cambrian_ios_camera.CameraEngineHostApi.calibrateWhitePatch$separatedMessageChannelSuffix", codec)
         if (api != null) {
           channel.setMessageHandler { message, reply ->
             val args = message as List<Any?>
-            val whitePointArg = args[0] as Boolean
-            api.calibrateWhite(whitePointArg) { result: Result<CalibrationResult> ->
+            val xArg = args[0] as Double
+            val yArg = args[1] as Double
+            api.calibrateWhitePatch(xArg, yArg) { result: Result<WhiteCalibrationResult> ->
               val error = result.exceptionOrNull()
               if (error != null) {
                 reply.reply(wrapError(error))
@@ -1251,6 +1366,23 @@ interface CameraEngineHostApi {
         if (api != null) {
           channel.setMessageHandler { _, reply ->
             api.clearWhiteBalance{ result: Result<Unit> ->
+              val error = result.exceptionOrNull()
+              if (error != null) {
+                reply.reply(wrapError(error))
+              } else {
+                reply.reply(wrapResult(null))
+              }
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.cambrian_ios_camera.CameraEngineHostApi.clearWhiteLevel$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { _, reply ->
+            api.clearWhiteLevel{ result: Result<Unit> ->
               val error = result.exceptionOrNull()
               if (error != null) {
                 reply.reply(wrapError(error))

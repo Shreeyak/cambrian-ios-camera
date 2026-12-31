@@ -397,11 +397,10 @@ public struct ProcessingParameters: Sendable, Hashable, Codable {
     public var wbChromaB: Double
     public var wbChromaEnabled: Bool
 
-    /// Scalar white-point level lifting the neutralized white reference to the
-    /// configured target `Constants.whitePointTargetDisplay` (identity `1`).
+    /// White level: one factor on the light of every channel (identity `1`).
     ///
-    /// Separate, optional, off by default (phase-contrast grey must not be
-    /// stretched). Only valid alongside `wbChroma`; folded into the affine `a`.
+    /// `CameraEngine.calibrateWhitePatch(at:)` sets it to lift the patch to 200 of 255.
+    /// It applies with or without `wbChroma`, also in automatic white balance.
     public var whitePointLevel: Double
     public var whitePointEnabled: Bool
 
@@ -439,9 +438,9 @@ public struct ProcessingParameters: Sendable, Hashable, Codable {
 
     public static let identity = ProcessingParameters()
 
-    /// Whether the colour-cast factors or the white level differ from identity.
-    var hasWhiteBalanceFactors: Bool {
-        wbChromaR != 1 || wbChromaG != 1 || wbChromaB != 1 || whitePointLevel != 1
+    /// Whether the colour-cast factors differ from identity.
+    var hasColourCastFactors: Bool {
+        wbChromaR != 1 || wbChromaG != 1 || wbChromaB != 1
     }
 
     // MARK: - Back-compatible decoding (linear-normalization-stage)

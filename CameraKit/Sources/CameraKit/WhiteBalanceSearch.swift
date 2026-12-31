@@ -1,55 +1,73 @@
 import Foundation
 
-/// Why `CameraEngine.balanceWhite(at:upTo:)` left the white balance as it was.
-public enum WhiteBalanceRefusal: String, Sendable, Hashable, CaseIterable {
-    /// In at least one frame more than 5% of the patch's pixels were full, so their colour is lost.
-    case tooBright
-    /// No channel of the patch reaches 50 of 255, so its colour is mostly noise.
-    case tooDark
-    /// The patch has a colour that a lamp does not give to a grey surface, or the camera's gains leave one channel
-    /// with less than half the light of another.
-    case coloured
-}
-
-/// The colour of one patch in frames that follow each other.
+/// The mean colour of one patch over a length of capture time.
 ///
-/// Under a lamp on mains power a short exposure gives some frames a dark band, which can lie over the patch. With
-/// 50 Hz mains and 30 frames per second that repeats every third frame. The median leaves those frames out as long as
-/// they are the smaller part.
+/// Under a lamp on mains power a short exposure gives some frames a dark band, which can lie over the patch. The mean
+/// over a span of time takes the lamp's flicker in at any frame rate. It holds running sums and no frame.
 struct PatchSamples: Sendable {
-    private static let leastFrames = 6
-    private static let leastNs: Int64 = 200_000_000
+    /// The capture time of a reading that only steers the hardware gains.
+    static let readingNs: Int64 = 200_000_000
+    /// The capture time of the window that gives the white balance and the white level.
+    static let windowNs: Int64 = 1_500_000_000
 
-    private(set) var colours: [RgbSample] = []
-    /// The largest share of full pixels in one of the frames, from 0 to 1.
-    private(set) var fullShare = 0.0
+    private let lastingNs: Int64
+    /// The sum of the light of every kept pixel.
+    private var sum = (r: 0.0, g: 0.0, b: 0.0)
+    private var kept = 0
+    private var drops = (bright: 0, dark: 0, coloured: 0)
+    private(set) var frames = 0
     private(set) var firstNs: Int64 = 0
     private(set) var lastNs: Int64 = 0
 
+    /// - Parameter lastingNs: The capture time that the frames must cover.
+    init(lasting lastingNs: Int64) {
+        self.lastingNs = lastingNs
+    }
+
+    /// Whether the frames cover the length of time.
+    var isEnough: Bool { frames > 0 && lastNs - firstNs >= lastingNs }
+
     /// Takes the patch of the next frame, captured at `timestampNs`.
-    mutating func add(_ colour: RgbSample, fullShare: Double, atNs timestampNs: Int64) {
-        if colours.isEmpty { firstNs = timestampNs }
+    mutating func take(_ frame: PatchStatistics, atNs timestampNs: Int64) {
+        if frames == 0 { firstNs = timestampNs }
         lastNs = timestampNs
-        colours.append(colour)
-        self.fullShare = max(self.fullShare, fullShare)
-    }
-
-    /// Whether there are at least six frames over at least 0.2 s, which is several turns of the flicker.
-    var isEnough: Bool { colours.count >= Self.leastFrames && lastNs - firstNs >= Self.leastNs }
-
-    /// The median of each channel; black without a frame.
-    var median: RgbSample {
-        func median(_ channel: KeyPath<RgbSample, Double>) -> Double {
-            let values = colours.map { $0[keyPath: channel] }.sorted()
-            return values.isEmpty ? 0 : (values[(values.count - 1) / 2] + values[values.count / 2]) / 2
+        frames += 1
+        if let light = frame.meanLight {
+            let pixels = Double(frame.kept)
+            sum.r += light.r * pixels
+            sum.g += light.g * pixels
+            sum.b += light.b * pixels
+            kept += frame.kept
         }
-        return RgbSample(r: median(\.r), g: median(\.g), b: median(\.b))
+        drops.bright += frame.bright
+        drops.dark += frame.dark
+        drops.coloured += frame.coloured
     }
 
-    /// The lowest and the highest green value, which show in a log whether the light flickers.
-    var greenRange: ClosedRange<Double> {
-        let greens = colours.map(\.g)
-        return (greens.min() ?? 0)...(greens.max() ?? 0)
+    /// The mean light of the kept pixels, gamma-encoded; black without a kept pixel.
+    var spot: RgbSample {
+        func channel(_ light: Double) -> Double {
+            kept > 0 ? CalibrationCompute.linearToSrgb(light / Double(kept)) : 0
+        }
+        return RgbSample(r: channel(sum.r), g: channel(sum.g), b: channel(sum.b))
+    }
+
+    /// The share of the patch that was left out, over all frames.
+    var droppedShare: Double {
+        let dropped = drops.bright + drops.dark + drops.coloured
+        return dropped + kept > 0 ? Double(dropped) / Double(dropped + kept) : 1
+    }
+
+    /// Why too much of the patch was left out to use it, or `nil`.
+    var dropFault: WhiteCalibrationRefusal.Code? {
+        guard droppedShare > PatchStatistics.mostDroppedShare else { return nil }
+        return Self.fault(bright: drops.bright, dark: drops.dark, coloured: drops.coloured)
+    }
+
+    /// The reason behind most of the left-out pixels.
+    static func fault(bright: Int, dark: Int, coloured: Int) -> WhiteCalibrationRefusal.Code {
+        if coloured > max(bright, dark) { return .coloured }
+        return bright >= dark ? .tooBright : .tooDark
     }
 }
 
@@ -61,12 +79,13 @@ struct WhiteBalanceSearch: Sendable {
     /// The colour of the patch at some gains, without CameraKit's own corrections.
     struct Reading: Sendable, Hashable {
         let gains: WhiteBalanceGains
-        /// The median of several frames, gamma-encoded from 0 to 1.
+        /// The kept pixels' mean light over the frames, gamma-encoded from 0 to 1.
         let spot: RgbSample
-        /// The largest share of full pixels in one of the frames.
-        let fullShare: Double
-        /// Capture time of the last of the frames.
-        let timestampNs: Int64
+        /// Why too much of the patch was left out, or `nil`.
+        let dropFault: WhiteCalibrationRefusal.Code?
+        /// Capture times of the first and the last of the frames.
+        var firstNs: Int64 = 0
+        var lastNs: Int64 = 0
 
         /// How far the patch is from grey: 0 for grey or black, 1 when one of the channels has no light.
         var cast: Double {
@@ -75,13 +94,12 @@ struct WhiteBalanceSearch: Sendable {
         }
 
         /// Why this reading tells nothing about the light, or `nil` when it does.
-        var fault: WhiteBalanceRefusal? {
-            if fullShare > WhiteBalanceSearch.mostFullShare { return .tooBright }
-            if max(spot.r, spot.g, spot.b) < WhiteBalanceSearch.darkValue { return .tooDark }
-            return nil
+        var fault: WhiteCalibrationRefusal.Code? {
+            if let dropFault { return dropFault }
+            return max(spot.r, spot.g, spot.b) < WhiteBalanceSearch.darkValue ? .tooDark : nil
         }
 
-        /// Whether the gains alone made the patch grey; a full patch looks grey and does not count.
+        /// Whether the gains alone made the patch grey.
         var isNeutral: Bool { fault == nil && cast <= WhiteBalanceSearch.neutralCast }
     }
 
@@ -90,15 +108,10 @@ struct WhiteBalanceSearch: Sendable {
         case tryGains(WhiteBalanceGains)
         /// Use the gains and the colour of this reading.
         case finish(Reading)
-        /// Bring back the gains from before the first reading.
-        case refuse(WhiteBalanceRefusal)
     }
 
     /// A patch with at most this cast needs no other gains, because the correction then takes little light.
     static let neutralCast = 0.04
-    /// A pixel with a channel at this value or more counts as full: 250 of 255 and up.
-    static let fullValue = 249.5 / 255
-    private static let mostFullShare = 0.05
     /// The least that the brightest channel of a usable patch may have.
     private static let darkValue = 50.0 / 255
     /// The least light that the gains may leave in one channel, as a share of the brightest channel's light.
@@ -116,58 +129,73 @@ struct WhiteBalanceSearch: Sendable {
     private static let leastValue = 1.0 / 255
 
     private let maxGain: Float
-    private let refusesUnsuitable: Bool
     private var best: Reading?
     /// How often the search asked for other gains.
     private(set) var changes = 0
 
-    /// - Parameters:
-    ///   - maxGain: The largest gain that the camera takes.
-    ///   - refusesUnsuitable: `false` ends with a reading in every case.
-    init(maxGain: Float, refusesUnsuitable: Bool) {
+    /// - Parameter maxGain: The largest gain that the camera takes.
+    init(maxGain: Float) {
         self.maxGain = maxGain
-        self.refusesUnsuitable = refusesUnsuitable
     }
 
-    /// Takes the next reading of the patch, the first of them at the gains that were in force.
-    mutating func take(_ reading: Reading) -> Step {
+    /// Takes the next reading of the patch, the first of them at the gains that the measurement starts from.
+    ///
+    /// - Throws: `WhiteCalibrationRefusal`. A patch that is unusable or coloured is refused by its first reading,
+    ///   before any gains change.
+    mutating func take(_ reading: Reading) throws -> Step {
         if let fault = reading.fault {
-            // Higher gains can fill the patch, and a full patch looks grey, so it is no reading to go by.
-            if let best { return finish(with: best, otherwise: fault) }
-            return refusesUnsuitable ? .refuse(fault) : .finish(reading)
+            // Higher gains can fill the patch, so then it is no reading to go by.
+            if let best { return try finish(with: best, otherwise: fault) }
+            throw WhiteCalibrationRefusal(code: fault)
         }
         // Gains that turn a coloured patch grey give the whole live image a strong colour, so none are tried.
-        if best == nil, refusesUnsuitable, Self.isColoured(reading.spot) { return .refuse(.coloured) }
-        if let best, reading.cast >= best.cast { return finish(with: best, otherwise: .coloured) }
+        if best == nil, Self.isColoured(reading.spot) { throw WhiteCalibrationRefusal(code: .coloured) }
+        if let best, reading.cast >= best.cast { return try finish(with: best, otherwise: .coloured) }
         best = reading
         let next = gains(after: reading)
         // The limits of the camera can leave nothing to change.
         guard !reading.isNeutral, changes < Self.mostChanges, next != reading.gains else {
-            return finish(with: reading, otherwise: .coloured)
+            return try finish(with: reading, otherwise: .coloured)
         }
         changes += 1
         return .tryGains(next)
     }
 
-    private func finish(with reading: Reading, otherwise refusal: WhiteBalanceRefusal) -> Step {
-        let light = Self.light(of: reading.spot)
-        let share = min(light.r, light.g, light.b) / max(light.r, light.g, light.b)
-        return refusesUnsuitable && share < Self.leastLightShare ? .refuse(refusal) : .finish(reading)
+    private func finish(with reading: Reading, otherwise code: WhiteCalibrationRefusal.Code) throws -> Step {
+        if !Self.keepsEnoughLight(reading.spot) { throw WhiteCalibrationRefusal(code: code) }
+        return .finish(reading)
     }
 
-    /// Gains that bring the three channels of the patch closer together, the smallest of them 1.
+    /// Whether each channel has at least half of the brightest channel's light.
+    private static func keepsEnoughLight(_ spot: RgbSample) -> Bool {
+        let light = light(of: spot)
+        return min(light.r, light.g, light.b) >= leastLightShare * max(light.r, light.g, light.b)
+    }
+
+    /// Refuses a final window that the accepted gains no longer suit, because the picture has changed.
+    static func confirm(_ window: Reading) throws {
+        if let fault = window.fault { throw WhiteCalibrationRefusal(code: fault) }
+        if !keepsEnoughLight(window.spot) { throw WhiteCalibrationRefusal(code: .coloured) }
+    }
+
+    /// The factors on the light that make a gamma-encoded colour grey, with green as the anchor.
+    static func chroma(for spot: RgbSample) -> RgbSample {
+        let light = light(of: spot)
+        return RgbSample(r: light.g / light.r, g: 1, b: light.g / light.b)
+    }
+
+    /// Gains that bring red and blue closer to green, the smallest of the three 1.
     ///
     /// A channel changes by less than its gain, so a gain that moves by the ratio of the gamma-encoded values does
     /// not overshoot.
     private func gains(after reading: Reading) -> WhiteBalanceGains {
         let spot = reading.spot
-        let mean = (spot.r + spot.g + spot.b) / 3
         func moved(_ gain: Float, _ value: Double) -> Double {
-            let ratio = mean / max(value, Self.leastValue)
+            let ratio = spot.g / max(value, Self.leastValue)
             return Double(gain) * min(max(ratio, 1 / Self.mostPerChange), Self.mostPerChange)
         }
         let red = moved(reading.gains.red, spot.r)
-        let green = moved(reading.gains.green, spot.g)
+        let green = Double(reading.gains.green)
         let blue = moved(reading.gains.blue, spot.b)
         let least = min(red, green, blue)
         func supported(_ gain: Double) -> Float { min(maxGain, max(1, Float(gain / least))) }

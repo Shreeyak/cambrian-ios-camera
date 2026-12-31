@@ -87,7 +87,7 @@ public actor CameraEngine {
     private var currentProcessing: ProcessingParameters?
     /// In-flight calibration sentinel (Phase-2 §2b).
     ///
-    /// Non-nil while `calibrateWhite()` / `calibrateBlack()` is
+    /// Non-nil while `calibrateWhitePatch(at:)` / `calibrateBlack()` is
     /// running — `updateSettings()` (when WB fields are present) and
     /// `setResolution()` throw `.calibrationInProgress`. `close()` and the
     /// `.interrupted` `SessionState` route call `cancel()` here.
@@ -100,6 +100,11 @@ public actor CameraEngine {
     ///
     /// The factors alone do not tell: a sample with three equal channels gives exactly 1.
     private var isWhiteBalanceCalibrated = false
+    /// The automatic white balance gains held before the first calibration.
+    ///
+    /// Every calibration measures from them, because hardware gains cannot be divided out of a measurement. `nil`
+    /// until a calibration succeeds, and again once white balance returns to automatic.
+    private var automaticWhiteBalanceGains: WhiteBalanceGains?
     private nonisolated let frameResultContinuationBox =
         Mutex<AsyncStream<FrameResult>.Continuation?>(nil)
     private let cachedFrameResultStream = Mailbox<AsyncStream<FrameResult>>()
@@ -767,6 +772,7 @@ public actor CameraEngine {
                 $0 = nil
             }
             cachedFrameResultStream.store(nil)
+            automaticWhiteBalanceGains = nil
         }
         frameCounter = 0
         // Reset the first-frame gate and release any waiter (e.g. a concurrent
@@ -1152,7 +1158,7 @@ public actor CameraEngine {
 
     /// Same body as `updateSettings(_:)` but skips the calibration-guard.
     ///
-    /// Used by `calibrateWhite()` so the in-flight calibration can
+    /// Used by `calibrateWhitePatch(at:)` so the in-flight calibration can
     /// commit its own `.manual` lock without tripping its own guard.
     private func _updateSettingsBypassingCalibrationGuard(_ settings: CameraSettings) async throws {
         guard let session = cameraSession, let device = session.device else {
@@ -1176,6 +1182,7 @@ public actor CameraEngine {
         // 4. Commit through session (ADR-07).
         try await session.applySettings(resolved, on: device)
         currentSettings = resolved
+        if settings.wbMode == .auto { automaticWhiteBalanceGains = nil }
 
         // 4b. §5.3 — keep the WB chroma / white-point normalization gated to a
         //     locked white balance. Whenever WB is (or returns to) auto, disable
@@ -1260,16 +1267,15 @@ public actor CameraEngine {
             || settings.wbGainB != nil
     }
 
-    /// Gates the WB-derived normalization toggles (chroma residual + white point)
-    /// to a locked white balance (linear-normalization-stage §5.3, design D5).
+    /// Gates the colour-cast correction to a locked white balance
+    /// (linear-normalization-stage §5.3, design D5). The white level is not gated.
     ///
     /// In **auto** WB the hardware gains move continuously, so a software chroma
     /// residual layered on top would chase them; the residual is only meaningful
     /// once gains are locked (`.manual` / `.locked`). This returns `p` unchanged
-    /// when WB is locked, and with `wbChromaEnabled`/`whitePointEnabled` forced off
-    /// otherwise. It does **not** touch the stored coefficients — only the toggles.
-    /// It never switches a toggle on: after re-locking, a caller brings the last
-    /// calibration back with `enableWhiteBalance()` and then `enableWhitePoint()`.
+    /// when WB is locked, and with `wbChromaEnabled` forced off otherwise. It does
+    /// **not** touch the stored coefficients — only the toggle. It never switches it
+    /// on: after re-locking, a caller brings it back with `enableWhiteBalance()`.
     ///
     /// Applied at the two points WB mode is established: the `updateSettings`
     /// chokepoint (explicit transitions, incl. calibrate's cancel→auto path) and
@@ -1284,7 +1290,6 @@ public actor CameraEngine {
         guard !locked else { return p }
         var g = p
         g.wbChromaEnabled = false
-        g.whitePointEnabled = false
         return g
     }
 
@@ -1483,8 +1488,8 @@ public actor CameraEngine {
         // changed, or factors that it kept from an earlier session.
         let previous = currentProcessing ?? .identity
         isWhiteBalanceCalibrated =
-            params.hasWhiteBalanceFactors
-            || (isWhiteBalanceCalibrated && !previous.hasWhiteBalanceFactors)
+            params.hasColourCastFactors
+            || (isWhiteBalanceCalibrated && !previous.hasColourCastFactors)
         // Mirror for `currentProcessingParametersSnapshot()` (Phase-2 §2b).
         currentProcessing = params
         // Persist on every successful update (07-settings.md §Write path).
@@ -1936,7 +1941,8 @@ public actor CameraEngine {
         while true {
             if let tap = pipeline.latestNaturalTap, tap.timestampNs >= timestampNs { return tap }
             guard ContinuousClock.now < deadline else { throw MetalError.noFrameAvailable }
-            try await Task.sleep(for: .milliseconds(8))
+            // Short, so that a measurement takes every frame also at 240 frames per second.
+            try await Task.sleep(for: .milliseconds(1))
         }
     }
 
@@ -1953,118 +1959,77 @@ public actor CameraEngine {
 
     // MARK: - Phase 2 §2b — Engine-side calibration orchestration
 
-    /// Calibrates white from the patch at the centre of the image.
+    /// Calibrates white balance and white level from one patch of the image.
     ///
-    /// The same as `calibrateWhite(whitePoint:at:)` with no sample point.
-    public func calibrateWhite(whitePoint: Bool = true) async throws -> CalibrationResult {
-        try await calibrateWhite(whitePoint: whitePoint, at: nil)
-    }
-
-    /// Calibrates white from one patch of the image (Phase-2 design §2b).
+    /// The patch is 0.2 of the image's width by 0.2 of its height,
+    /// `CalibrationSample.region(around:in:)`. Both values are measured on what the camera delivers,
+    /// without CameraKit's own corrections.
     ///
-    /// Locks the hardware white balance, then derives the colour-cast correction and the
-    /// white point from the patch, and enables them. `CalibrationResult.sample` reports
-    /// the square that was read; draw that square, not the point that was asked for.
+    /// **Balance.** A pixel with a channel of 250 of 255 or more, or 15 or less, is left out, and
+    /// a patch with more than 30% of such pixels is refused. So is a clearly coloured patch, before
+    /// any gains change. The hardware gains start from the automatic ones held before the first
+    /// calibration and change at most twice; the colour that is left is removed by the colour-cast
+    /// correction, with green as the anchor. Each gain is tried on 0.2 s of capture. The balance is
+    /// the mean light of the kept pixels over a last window of 1.5 s, at every frame rate.
     ///
-    /// It measures as `balanceWhite(at:upTo:)` does: from the gains in force, with at most
-    /// two changes, and by the median of at least six frames for each.
+    /// **Level.** In that window, the most frequent luma of the patch in each frame gives the white
+    /// level that lifts it to 200 of 255, at least 1 and at most 2; the highest peak of the frames
+    /// counts, so a flickering lamp does not mislead it. A patch whose peak is below 128, or has less
+    /// than 40% of the pixels within 10 of it, is refused.
     ///
-    /// Every patch is accepted, also a dark, clipped or coloured one. A dark or clipped patch
-    /// keeps the gains in force. The hardware gains stay within the camera's range and the
-    /// correction stays finite, but the picture can be useless; let the operator bring back a
-    /// `whiteBalanceSnapshot()`, or use `balanceWhite(at:upTo:)`, which refuses such a patch.
+    /// On success both are in force, with the hardware white balance locked. On a refusal or a
+    /// cancellation the white balance and the white level are as before. It takes about 2 to 4 s,
+    /// more when the gains have to change and at low frame rates.
     ///
-    /// - Parameters:
-    ///   - whitePoint: `true` maps the patch to white (brightfield); `false` only removes
-    ///     its colour cast.
-    ///   - samplePoint: Centre of the patch as fractions of the delivered frame, (0, 0) at
-    ///     its top-left corner and (1, 1) at its bottom-right one. The patch is moved
-    ///     inwards at an edge. `nil` is the centre of the image.
-    /// - Throws: `EngineError.whiteBalanceCalibrationFailed(cause:reason:)`; its `cause`
-    ///   says whether no new frame arrived or the point is not a number. The white balance
-    ///   that was in force before this call, which can be that of an earlier, unconfirmed
-    ///   call, is then in force again.
-    ///
-    /// Concurrency contract:
-    /// - **Exclusive**: throws `EngineError.calibrationInProgress` while another
-    ///   `calibrate*()` or a `restoreWhiteBalance(_:)` is in flight.
-    /// - **Conflict guard**: `updateSettings(...)` touching white balance and
-    ///   `setResolution(...)` throw `.calibrationInProgress` while live.
-    /// - **Cancellation**: cancelling the calling `Task`, `close()` and the
-    ///   `.interrupted` SessionState transition all stop the calibration. It restores
-    ///   the previous white balance before it throws `CancellationError`.
-    public func calibrateWhite(
-        whitePoint: Bool = true, at samplePoint: CGPoint?
-    ) async throws -> CalibrationResult {
-        try await calibrateWhite(
-            at: samplePoint, upTo: whitePoint ? .whitePoint : .colourCast, refusesUnsuitable: false)
-    }
-
-    /// Balances the white on one patch of the image, and refuses a patch that does not show what the lamp's colour is.
-    ///
-    /// It locks the hardware gains at which the patch is grey, then corrects what is left of
-    /// the colour cast, then lifts the patch to white; `lastStep` says after which of these it
-    /// stops. The gains start from the ones in force and change at most twice. They are judged
-    /// by the median of at least six frames each, so a lamp that flickers with the mains does
-    /// not mislead them. The gains with the best reading are used.
-    ///
-    /// A patch that is too bright, too dark or clearly coloured is refused: the call returns,
-    /// `CalibrationResult.refusal` says why, and the white balance is as it was before. Nearly
-    /// every such patch is refused by its first reading, before the picture changes.
-    ///
-    /// Cancel the `Task` that calls it to stop. The hardware's mode and gains and CameraKit's
-    /// corrections are then as before, and the call throws `CancellationError`. To let the
-    /// operator undo a balance that succeeded, keep a `whiteBalanceSnapshot()` from before.
-    ///
-    /// It takes one to three readings of about ten frames, but of at least 0.2 s: up to 1.5 s
-    /// at 30 frames per second and 7 s at 5.
-    ///
-    /// - Parameters:
-    ///   - samplePoint: Centre of the patch, as in `calibrateWhite(whitePoint:at:)`. `nil` is
-    ///     the centre of the image.
-    ///   - lastStep: How far to go.
-    /// - Throws: As `calibrateWhite(whitePoint:at:)`, whose concurrency contract also holds here.
-    public func balanceWhite(
-        at samplePoint: CGPoint? = nil, upTo lastStep: WhiteBalanceStep = .whitePoint
-    ) async throws -> CalibrationResult {
-        try await calibrateWhite(at: samplePoint, upTo: lastStep, refusesUnsuitable: true)
-    }
-
-    private func calibrateWhite(
-        at samplePoint: CGPoint?, upTo lastStep: WhiteBalanceStep, refusesUnsuitable: Bool
-    ) async throws -> CalibrationResult {
-        if isWhiteBalanceBusy { throw EngineError.calibrationInProgress }
-        if let samplePoint, !samplePoint.x.isFinite || !samplePoint.y.isFinite {
-            throw EngineError.whiteBalanceCalibrationFailed(
-                cause: .invalidPoint, reason: "The sample point is not a position in the image.")
+    /// - Parameter samplePoint: Centre of the patch as fractions of the delivered frame, (0, 0) at
+    ///   its top-left corner and (1, 1) at its bottom-right one: where the operator tapped. Near an
+    ///   edge the patch keeps its size and is moved inwards.
+    /// - Returns: The values in force, or why nothing changed, in words for the operator.
+    /// - Throws: `EngineError.notOpen` if the camera is not open;
+    ///   `EngineError.calibrationInProgress` while another `calibrate*()` or a
+    ///   `restoreWhiteBalance(_:)` is in flight; `CancellationError` when the calling `Task`,
+    ///   `close()` or an interruption cancels it; `MetalError` if the GPU fails;
+    ///   `EngineError.settingsConflict` for a point that is not finite.
+    ///   While it runs, `updateSettings(...)` touching white balance and `setResolution(...)` throw
+    ///   `.calibrationInProgress`.
+    public func calibrateWhitePatch(at samplePoint: CGPoint) async throws -> WhiteCalibrationResult {
+        guard samplePoint.x.isFinite, samplePoint.y.isFinite else {
+            throw EngineError.settingsConflict(reason: "the sample point is not finite")
         }
-        let task = Task<CalibrationResult, Error> { [self] in
+        if isWhiteBalanceBusy { throw EngineError.calibrationInProgress }
+        guard metalPipeline != nil else { throw EngineError.notOpen }
+        let task = Task<WhiteCalibrationResult, Error> { [self] in
             // Held for the whole calibration: a recovery that replaces the pipeline
-            // leaves this one without frames, and the calibration then throws.
+            // leaves this one without frames, and the calibration is then refused.
             guard let pipeline = metalPipeline else { throw EngineError.notOpen }
             // opt C: the natural tap is written only while armed.
             pipeline.naturalTapArmed.store(true, ordering: .releasing)
             defer { pipeline.naturalTapArmed.store(false, ordering: .releasing) }
+            var earlier: EarlierWhiteBalance?
             do {
                 // Without frames the calibration ends here, before it changes the camera.
                 _ = try await nextNaturalTap(of: pipeline)
                 let maxGain = try await maxWhiteBalanceGain()
-                let earlier = try await earlierWhiteBalance(maxGain: maxGain)
+                let before = try await earlierWhiteBalance(maxGain: maxGain)
                 try Task.checkCancellation()
-                do {
-                    return try await searchWhite(
-                        in: CalibrationSample.region(around: samplePoint, in: pipeline.outputSize), of: pipeline,
-                        upTo: lastStep, after: earlier,
-                        with: WhiteBalanceSearch(maxGain: maxGain, refusesUnsuitable: refusesUnsuitable))
-                } catch {
-                    // Gains of an unfinished calibration belong to no patch.
-                    await bringBack(earlier)
-                    throw error
+                earlier = before
+                let start = automaticWhiteBalanceGains ?? before.gains
+                let found = try await measureWhite(
+                    around: samplePoint, of: pipeline, from: start, maxGain: maxGain)
+                try await keepWhite(found)
+                automaticWhiteBalanceGains = start
+                return .calibrated(found)
+            } catch {
+                // Gains of an unfinished calibration belong to no patch.
+                if let earlier { await bringBack(earlier) }
+                if let refusal = error as? WhiteCalibrationRefusal {
+                    CameraKitLog.notice(.engine, "[wb] refused: \(refusal.code.rawValue)")
+                    return .refused(refusal)
                 }
-            } catch MetalError.noFrameAvailable {
-                throw EngineError.whiteBalanceCalibrationFailed(
-                    cause: .noFreshFrame,
-                    reason: "The camera delivered no new picture to calibrate from. Try again.")
+                if case MetalError.noFrameAvailable = error {
+                    return .refused(WhiteCalibrationRefusal(code: .noNewPicture))
+                }
+                throw error
             }
         }
         calibrationTask = task
@@ -2076,53 +2041,73 @@ public actor CameraEngine {
         }
     }
 
-    /// Runs `search` on a square of the image and puts its outcome in force.
+    /// Finds the gains, the colour-cast factors and the white level of one patch, leaving the gains locked.
     ///
-    /// When it throws, the caller has to bring `earlier` back.
-    private func searchWhite(
-        in region: Rect, of pipeline: MetalPipeline, upTo lastStep: WhiteBalanceStep,
-        after earlier: EarlierWhiteBalance, with search: WhiteBalanceSearch
-    ) async throws -> CalibrationResult {
-        var search = search
-        let first = try await readPatch(region, at: earlier.gains, of: pipeline)
+    /// Nothing else changes. When it throws, the caller brings the earlier white balance back.
+    private func measureWhite(
+        around samplePoint: CGPoint, of pipeline: MetalPipeline, from start: WhiteBalanceGains, maxGain: Float
+    ) async throws -> WhiteCalibration {
+        let region = CalibrationSample.region(around: samplePoint, in: pipeline.outputSize)
+        var search = WhiteBalanceSearch(maxGain: maxGain)
+        let first = try await readPatch(region, at: start, of: pipeline)
         var latest = first
-        var step = search.take(first)
+        var step = try search.take(first)
         while case .tryGains(let gains) = step {
             latest = try await readPatch(region, at: gains, of: pipeline)
-            step = search.take(latest)
+            step = try search.take(latest)
         }
+        guard case .finish(let best) = step else { throw WhiteCalibrationRefusal(code: .coloured) }
 
-        var found = first
-        var refusal: WhiteBalanceRefusal?
-        if case .finish(let best) = step {
-            found = best
-            // The latest gains can be worse than the ones before them.
-            if found.gains != latest.gains { _ = try await lockGains(found.gains) }
-            try await keepWhite(found, upTo: lastStep)
-        } else if case .refuse(let reason) = step {
-            refusal = reason
-            await bringBack(earlier)
+        // The latest gains can be worse than the ones before them.
+        var tap =
+            best.gains == latest.gains
+            ? try await nextNaturalTap(of: pipeline)
+            : try await settledTap(at: best.gains, of: pipeline)
+        let provisional = WhiteBalanceSearch.chroma(for: best.spot)
+        // The level lifts what the shader makes of the patch: black point and colour cast come before it.
+        // The frames are counted with the factors of the reading, and the peak is moved to the final ones.
+        var correction = currentProcessing ?? .identity
+        correction.wbChromaR = provisional.r
+        correction.wbChromaG = provisional.g
+        correction.wbChromaB = provisional.b
+        correction.wbChromaEnabled = true
+        var samples = PatchSamples(lasting: PatchSamples.windowNs)
+        var levels = WhiteLevelSearch()
+        while true {
+            try Task.checkCancellation()
+            let frame = try await pipeline.patchStatistics(region, of: tap, correctedBy: correction)
+            samples.take(frame, atNs: tap.timestampNs)
+            levels.take(frame)
+            if samples.isEnough { break }
+            tap = try await naturalTap(from: tap.timestampNs + 1, of: pipeline)
         }
-        let refused = refusal?.rawValue ?? "no"
+        let window = WhiteBalanceSearch.Reading(
+            gains: best.gains, spot: samples.spot, dropFault: samples.dropFault)
+        try WhiteBalanceSearch.confirm(window)
+        let chroma = WhiteBalanceSearch.chroma(for: window.spot)
+        let shift =
+            WhiteLevelSearch.luma(of: window.spot, times: chroma)
+            - WhiteLevelSearch.luma(of: window.spot, times: provisional)
+        let (level, peak) = try levels.result(shiftedBy: shift)
         CameraKitLog.notice(
             .engine,
-            "[wb] calibrate done region=(\(region.x), \(region.y), \(region.width)) "
+            "[wb] calibrated region=(\(region.x), \(region.y), \(region.width), \(region.height)) "
                 + "of \(pipeline.outputSize.width)x\(pipeline.outputSize.height) "
-                + "gains=(\(found.gains.red), \(found.gains.green), \(found.gains.blue)) changes=\(search.changes) "
-                + "upTo=\(lastStep.rawValue) refused=\(refused)")
-        return CalibrationResult(
-            before: first.spot, after: found.spot, converged: refusal == nil && found.isNeutral,
-            iterations: search.changes,
+                + "gains=(\(best.gains.red), \(best.gains.green), \(best.gains.blue)) changes=\(search.changes) "
+                + "chroma=(\(chroma.r), \(chroma.g), \(chroma.b)) peak=\(peak) level=\(level) "
+                + "windowFrames=\(samples.frames) dropped=\(samples.droppedShare)")
+        return WhiteCalibration(
+            gains: best.gains, chroma: chroma, level: level, spot: window.spot, peak: peak,
+            gainChanges: search.changes,
             sample: CalibrationSample(
                 region: region, imageSize: pipeline.outputSize,
-                beforeTimestampNs: first.timestampNs, afterTimestampNs: found.timestampNs),
-            beforeGains: earlier.gains, afterGains: found.gains, refusal: refusal)
+                firstTimestampNs: first.firstNs, lastTimestampNs: samples.lastNs))
     }
 
-    /// Reads a square of the image at `gains`, from enough frames for a steady median.
-    private func readPatch(
-        _ region: Rect, at gains: WhiteBalanceGains, of pipeline: MetalPipeline
-    ) async throws -> WhiteBalanceSearch.Reading {
+    /// Locks `gains`, and returns a frame after the ones that the camera can blend with older gains.
+    private func settledTap(
+        at gains: WhiteBalanceGains, of pipeline: MetalPipeline
+    ) async throws -> MetalPipeline.NaturalTap {
         // Remembered at once, so that a change of other settings meanwhile does not
         // return the camera to automatic white balance or to the earlier gains.
         rememberWhiteBalance(gains)
@@ -2130,47 +2115,46 @@ public actor CameraEngine {
         for _ in 0..<Constants.wbSettleFrames {
             tap = try await naturalTap(from: tap.timestampNs + 1, of: pipeline)
         }
-        var samples = PatchSamples()
+        return tap
+    }
+
+    /// Reads a patch of the image at `gains`, over 0.2 s of capture.
+    private func readPatch(
+        _ region: Rect, at gains: WhiteBalanceGains, of pipeline: MetalPipeline
+    ) async throws -> WhiteBalanceSearch.Reading {
+        var tap = try await settledTap(at: gains, of: pipeline)
+        var samples = PatchSamples(lasting: PatchSamples.readingNs)
         while true {
             try Task.checkCancellation()
-            let (colour, fullShare) = try await pipeline.measurePatch(region, of: tap)
-            samples.add(colour, fullShare: fullShare, atNs: tap.timestampNs)
+            samples.take(try await pipeline.patchStatistics(region, of: tap), atNs: tap.timestampNs)
             if samples.isEnough { break }
             tap = try await naturalTap(from: tap.timestampNs + 1, of: pipeline)
         }
-        let spot = samples.median
+        let spot = samples.spot
         CameraKitLog.notice(
             .engine,
             "[wb] read spot=(\(spot.r), \(spot.g), \(spot.b)) gains=(\(gains.red), \(gains.green), \(gains.blue)) "
-                + "frames=\(samples.colours.count) green=\(samples.greenRange) full=\(samples.fullShare)")
+                + "frames=\(samples.frames) dropped=\(samples.droppedShare)")
         return WhiteBalanceSearch.Reading(
-            gains: gains, spot: spot, fullShare: samples.fullShare, timestampNs: samples.lastNs)
+            gains: gains, spot: spot, dropFault: samples.dropFault, firstNs: samples.firstNs,
+            lastNs: samples.lastNs)
     }
 
-    /// Stores the gains of `reading`, and the corrections up to `lastStep` for what they leave.
-    private func keepWhite(_ reading: WhiteBalanceSearch.Reading, upTo lastStep: WhiteBalanceStep) async throws {
+    /// Locks the gains of `calibration`, and puts its colour-cast correction and white level in force.
+    private func keepWhite(_ calibration: WhiteCalibration) async throws {
         try Task.checkCancellation()
         var manual = CameraSettings()
-        manual.setWhiteBalance(reading.gains)
+        manual.setWhiteBalance(calibration.gains)
         try await _updateSettingsBypassingCalibrationGuard(manual)
         try Task.checkCancellation()
-        if lastStep == .hardwareGains { return }
-        // §5.1 — decompose the locked white field into the per-channel chroma
-        // residual + scalar white-point level and store both. Chroma is enabled now
-        // that WB is locked to manual (it neutralizes the residual cast). `lastStep`
-        // selects the resulting look: `.whitePoint` = brightfield (white → solid
-        // white); `.colourCast` = phase contrast (chroma only, grey preserved).
-        // Toggle later without recalibrating via `enableWhitePoint()` /
-        // `disableWhitePoint()`.
-        let residual = CalibrationCompute.whiteBalanceResidual(whiteSample: reading.spot)
-        var proc = currentProcessing ?? .identity
-        proc.wbChromaR = residual.chroma.r
-        proc.wbChromaG = residual.chroma.g
-        proc.wbChromaB = residual.chroma.b
-        proc.whitePointLevel = residual.level
-        proc.wbChromaEnabled = true
-        proc.whitePointEnabled = lastStep == .whitePoint
-        await setProcessingParams(proc)
+        var processing = currentProcessing ?? .identity
+        processing.wbChromaR = calibration.chroma.r
+        processing.wbChromaG = calibration.chroma.g
+        processing.wbChromaB = calibration.chroma.b
+        processing.wbChromaEnabled = true
+        processing.whitePointLevel = calibration.level
+        processing.whitePointEnabled = true
+        await setProcessingParams(processing)
         isWhiteBalanceCalibrated = true
     }
 
@@ -2225,7 +2209,7 @@ public actor CameraEngine {
 
     /// The white balance in force now, to bring back later with `restoreWhiteBalance(_:)`.
     ///
-    /// Read it once, before the first `calibrateWhite` that the operator may cancel, and
+    /// Read it once, before the first `calibrateWhitePatch(at:)` that the operator may cancel, and
     /// keep it through further calls: it then undoes all of them together.
     ///
     /// - Throws: `EngineError.notOpen` if the camera is not open;
@@ -2240,8 +2224,10 @@ public actor CameraEngine {
         guard let device = cameraSession?.device else { throw EngineError.notOpen }
         let processing = currentProcessing ?? .identity
         let isCalibrated = isWhiteBalanceCalibrated
+        let automatic = automaticWhiteBalanceGains
         guard isWhiteBalanceLocked else {
-            return WhiteBalanceSnapshot(gains: nil, processing: processing, isCalibrated: isCalibrated)
+            return WhiteBalanceSnapshot(
+                gains: nil, processing: processing, isCalibrated: isCalibrated, automaticGains: automatic)
         }
         // `.locked` freezes the gains that automatic white balance had reached, and only
         // the device knows those.
@@ -2249,13 +2235,14 @@ public actor CameraEngine {
             let green = currentSettings?.wbGainG, let blue = currentSettings?.wbGainB
         else {
             return WhiteBalanceSnapshot(
-                gains: await device.currentDeviceWBGains, processing: processing, isCalibrated: isCalibrated)
+                gains: await device.currentDeviceWBGains, processing: processing, isCalibrated: isCalibrated,
+                automaticGains: automatic)
         }
         let maxGain = await device.maxWhiteBalanceGain
         func supported(_ gain: Double) -> Float { min(maxGain, max(1, Float(gain))) }
         return WhiteBalanceSnapshot(
             gains: WhiteBalanceGains(red: supported(red), green: supported(green), blue: supported(blue)),
-            processing: processing, isCalibrated: isCalibrated)
+            processing: processing, isCalibrated: isCalibrated, automaticGains: automatic)
     }
 
     /// Brings back a white balance read with `whiteBalanceSnapshot()`: the hardware's mode and
@@ -2296,6 +2283,7 @@ public actor CameraEngine {
     private func applyWhiteBalanceProcessing(_ state: WhiteBalanceSnapshot) async {
         await setProcessingParams(state.applied(to: currentProcessing ?? .identity))
         isWhiteBalanceCalibrated = state.isCalibrated
+        automaticWhiteBalanceGains = state.automaticGains
     }
 
     /// Calibrates the linear black point from a dark-field readback (linear-normalization-stage).
@@ -2313,7 +2301,7 @@ public actor CameraEngine {
     /// black point. On failure the existing black point is left untouched.
     /// Throws `MetalError.noFrameAvailable` when the camera delivers no new frame within 1 s
     /// or four frames, whichever is longer.
-    /// Same exclusive + abort-on-lifecycle contract as `calibrateWhite()`.
+    /// Same exclusive + abort-on-lifecycle contract as `calibrateWhitePatch(at:)`.
     ///
     /// Toggle the calibrated black point on/off without recalibrating via
     /// `enableBlackPoint()` / `disableBlackPoint()`; `clearBlackPoint()` discards it.
@@ -2373,23 +2361,21 @@ public actor CameraEngine {
     // The `calibrate*` procedures above do the full job (sample → compute → enable).
     // These let a caller live with the result afterward: toggle each setting on/off,
     // or clear it, operating only on the already-stored coefficients (no patch
-    // resampling). `enable*` throws if the setting was never calibrated. The three
-    // settings — WB chroma, white point, black point — map to the fused affine in
-    // `ColorUniform.init` (chroma·level → `a`, black point → `b`). White point is a
-    // child of chroma: it can't be enabled without it, and disabling chroma disables
-    // it too ("level without chroma" is not a valid state — design D4).
+    // resampling). The three settings — WB chroma, white level, black point — map to
+    // the fused affine in `ColorUniform.init` (chroma·level → `a`, black point → `b`)
+    // and are independent of each other.
 
-    /// True when white balance is locked (manual/locked) — software chroma/white
-    /// point can only apply on non-moving hardware gains (§5.3).
+    /// True when white balance is locked (manual/locked) — the software chroma
+    /// correction can only apply on non-moving hardware gains (§5.3).
     private var isWhiteBalanceLocked: Bool {
         currentSettings?.wbMode == .manual || currentSettings?.wbMode == .locked
     }
 
     /// Enables the white-balance chroma residual (neutralizes the cast).
     ///
-    /// Throws `EngineError.whiteBalanceNotCalibrated` if no white field has been
+    /// Throws `EngineError.whiteBalanceNotCalibrated` if no white patch has been
     /// calibrated, or if white balance is in auto (a software residual can't sit on
-    /// continuously-moving hardware gains — lock or `calibrateWhite()` first).
+    /// continuously-moving hardware gains).
     public func enableWhiteBalance() async throws {
         guard isWhiteBalanceCalibrated, isWhiteBalanceLocked else {
             throw EngineError.whiteBalanceNotCalibrated
@@ -2399,57 +2385,67 @@ public actor CameraEngine {
         await setProcessingParams(next)
     }
 
-    /// Disables the white-balance chroma residual.
+    /// Disables the white-balance chroma residual and keeps its factors.
     ///
-    /// Also disables the white point (it is meaningless without chroma — design D4).
-    /// Coefficients are kept, so `enableWhiteBalance()` restores them without
-    /// recalibrating. The hardware WB mode is untouched (use the WB-mode control to
-    /// return the camera to auto).
+    /// The white level and the hardware white balance are not changed.
     public func disableWhiteBalance() async {
         var next = currentProcessing ?? .identity
         next.wbChromaEnabled = false
-        next.whitePointEnabled = false
         await setProcessingParams(next)
     }
 
-    /// Enables the white-point level (brightfield: lifts the neutralized white to the
-    /// target).
+    /// Enables the stored white level.
     ///
-    /// Throws `EngineError.whiteBalanceNotCalibrated` unless the chroma residual is
-    /// active — white point is a child of white balance ("level without chroma" is
-    /// not valid). Toggle freely after a `calibrateWhite()`; no resampling.
+    /// Throws `EngineError.whiteBalanceNotCalibrated` when the stored level is 1, which is none.
     public func enableWhitePoint() async throws {
-        guard currentProcessing?.wbChromaEnabled == true else {
+        guard var next = currentProcessing, next.whitePointLevel != 1 else {
             throw EngineError.whiteBalanceNotCalibrated
         }
-        var next = currentProcessing ?? .identity
         next.whitePointEnabled = true
         await setProcessingParams(next)
     }
 
-    /// Disables the white-point level (back to phase contrast: chroma only).
+    /// Disables the white level and keeps it.
     public func disableWhitePoint() async {
         var next = currentProcessing ?? .identity
         next.whitePointEnabled = false
         await setProcessingParams(next)
     }
 
-    /// Discards the white-balance + white-point coefficients (software only) and
-    /// disables both. The inverse of `calibrateWhite()`'s normalization effect.
+    /// Discards the white balance.
     ///
-    /// The hardware WB mode is left as-is — to return the camera to continuous auto
-    /// white balance use the WB-mode control (`updateSettings(wbMode: .auto)`); the
-    /// §5.3 gate then keeps these off until the next `calibrateWhite()`.
-    public func clearWhiteBalance() async {
+    /// The hardware returns to automatic white balance and the colour-cast correction is
+    /// removed. The white level stays.
+    ///
+    /// - Throws: `EngineError.calibrationInProgress` during a calibration or a restore.
+    public func clearWhiteBalance() async throws {
+        if isWhiteBalanceBusy { throw EngineError.calibrationInProgress }
         var next = currentProcessing ?? .identity
         next.wbChromaR = 1.0
         next.wbChromaG = 1.0
         next.wbChromaB = 1.0
         next.wbChromaEnabled = false
+        await setProcessingParams(next)
+        isWhiteBalanceCalibrated = false
+        automaticWhiteBalanceGains = nil
+        if cameraSession?.device != nil {
+            var settings = CameraSettings()
+            settings.setWhiteBalance(nil)
+            try await _updateSettingsBypassingCalibrationGuard(settings)
+        }
+    }
+
+    /// Discards the white level.
+    ///
+    /// The white balance stays.
+    ///
+    /// - Throws: `EngineError.calibrationInProgress` during a calibration or a restore.
+    public func clearWhiteLevel() async throws {
+        if isWhiteBalanceBusy { throw EngineError.calibrationInProgress }
+        var next = currentProcessing ?? .identity
         next.whitePointLevel = 1.0
         next.whitePointEnabled = false
         await setProcessingParams(next)
-        isWhiteBalanceCalibrated = false
     }
 
     /// Re-enables a previously-calibrated black point without recalibrating.

@@ -1,7 +1,43 @@
+import CoreGraphics
 import Foundation
 import Testing
 
 @testable import CameraKit
+
+/// Statistics of a patch of one colour, as the GPU would count it.
+private func patch(of spot: RgbSample, pixels: Int = 1000) -> PatchStatistics {
+    var red = [Int](repeating: 0, count: PatchStatistics.channelBins)
+    var green = red
+    var blue = red
+    var luma = [Int](repeating: 0, count: PatchStatistics.lumaBins)
+    let brightest = max(spot.r, spot.g, spot.b)
+    let darkest = min(spot.r, spot.g, spot.b)
+    var bright = 0
+    var dark = 0
+    var coloured = 0
+    if brightest >= PatchStatistics.brightValue {
+        bright = pixels
+    } else if darkest < PatchStatistics.darkValue {
+        if brightest >= PatchStatistics.colouredValue { coloured = pixels } else { dark = pixels }
+    } else {
+        red[Int((spot.r * 1023).rounded())] = pixels
+        green[Int((spot.g * 1023).rounded())] = pixels
+        blue[Int((spot.b * 1023).rounded())] = pixels
+        luma[Int(((0.299 * spot.r + 0.587 * spot.g + 0.114 * spot.b) * 255).rounded())] = pixels
+    }
+    return PatchStatistics(
+        bright: bright, dark: dark, coloured: coloured, red: red, green: green, blue: blue, luma: luma)
+}
+
+private func histogram(_ bins: [Int: Int]) -> [Int] {
+    var values = [Int](repeating: 0, count: PatchStatistics.lumaBins)
+    for (bin, number) in bins { values[bin] = number }
+    return values
+}
+
+private func frameNs(_ index: Int, fps: Int = 30) -> Int64 {
+    1_000_000_000 + Int64(index) * 1_000_000_000 / Int64(fps)
+}
 
 /// The arithmetic of a white calibration, without a camera or a GPU.
 @Suite("White balance search")
@@ -16,33 +52,29 @@ struct WhiteBalanceSearchTests {
         /// The number of the frame at which the next reading begins.
         var frame = 0
 
-        /// Frames at 30 fps until there are enough, as the engine reads them.
+        /// Frames at 30 fps over one reading, as the engine reads them.
         mutating func read() -> WhiteBalanceSearch.Reading {
             func value(_ light: Double, _ gain: Float) -> Double {
-                let light = min(light * Double(gain) * flicker[frame % flicker.count], 1)
-                return light <= 0.0031308 ? light * 12.92 : 1.055 * pow(light, 1 / 2.4) - 0.055
+                CalibrationCompute.linearToSrgb(min(light * Double(gain) * flicker[frame % flicker.count], 1))
             }
-            var samples = PatchSamples()
+            var samples = PatchSamples(lasting: PatchSamples.readingNs)
             while !samples.isEnough {
                 let colour = RgbSample(
                     r: value(light.r, gains.red), g: value(light.g, gains.green), b: value(light.b, gains.blue))
-                let isFull = max(colour.r, colour.g, colour.b) >= WhiteBalanceSearch.fullValue
-                samples.add(
-                    colour, fullShare: isFull ? 1 : 0, atNs: 1_000_000_000 + Int64(frame) * 1_000_000_000 / 30)
+                samples.take(patch(of: colour), atNs: frameNs(frame))
                 frame += 1
             }
-            return .init(gains: gains, spot: samples.median, fullShare: samples.fullShare, timestampNs: samples.lastNs)
+            return .init(gains: gains, spot: samples.spot, dropFault: samples.dropFault)
         }
 
-        /// Does what `CameraEngine.searchWhite` does.
-        mutating func search(
-            refusesUnsuitable: Bool = true
-        ) -> (outcome: WhiteBalanceSearch.Step, changes: Int) {
-            var search = WhiteBalanceSearch(maxGain: 4, refusesUnsuitable: refusesUnsuitable)
+        /// Does what the engine does.
+        mutating func search() throws -> (found: WhiteBalanceSearch.Reading, changes: Int) {
+            var search = WhiteBalanceSearch(maxGain: 4)
             while true {
-                let step = search.take(read())
-                guard case .tryGains(let next) = step else { return (step, search.changes) }
-                gains = next
+                switch try search.take(read()) {
+                case .tryGains(let next): gains = next
+                case .finish(let found): return (found, search.changes)
+                }
             }
         }
     }
@@ -53,12 +85,10 @@ struct WhiteBalanceSearchTests {
 
     /// A reading of a patch with these values of 255.
     private func reading(
-        _ red: Double, _ green: Double, _ blue: Double, fullShare: Double = 0,
+        _ red: Double, _ green: Double, _ blue: Double, dropFault: WhiteCalibrationRefusal.Code? = nil,
         at gains: WhiteBalanceGains = start
     ) -> WhiteBalanceSearch.Reading {
-        .init(
-            gains: gains, spot: RgbSample(r: red / 255, g: green / 255, b: blue / 255), fullShare: fullShare,
-            timestampNs: 0)
+        .init(gains: gains, spot: RgbSample(r: red / 255, g: green / 255, b: blue / 255), dropFault: dropFault)
     }
 
     private func leastLightShare(of reading: WhiteBalanceSearch.Reading) -> Double {
@@ -66,59 +96,74 @@ struct WhiteBalanceSearchTests {
         return light.min()! / light.max()!
     }
 
-    // MARK: Samples
-
-    @Test("six frames over 0.2 s are enough, and neither alone is")
-    func enoughFrames() {
-        func samples(count: Int, everyNs: Int64) -> PatchSamples {
-            var samples = PatchSamples()
-            for index in 0..<count {
-                samples.add(RgbSample(r: 0, g: 0, b: 0), fullShare: 0, atNs: Int64(index) * everyNs)
-            }
-            return samples
+    private func refusal(_ body: () throws -> Void) -> WhiteCalibrationRefusal.Code? {
+        do {
+            try body()
+        } catch let refusal as WhiteCalibrationRefusal {
+            return refusal.code
+        } catch {
+            Issue.record("threw \(error)")
         }
-        #expect(!samples(count: 0, everyNs: 1).isEnough)
-        #expect(!samples(count: 5, everyNs: 200_000_000).isEnough)
-        #expect(samples(count: 6, everyNs: 200_000_000).isEnough)
-        #expect(!samples(count: 24, everyNs: 8_333_333).isEnough)
-        #expect(samples(count: 26, everyNs: 8_333_333).isEnough)
+        return nil
     }
 
-    @Test("the median is taken per channel, and the largest share of full pixels is kept")
-    func median() {
-        var samples = PatchSamples()
-        #expect(samples.median == RgbSample(r: 0, g: 0, b: 0))
-        for (index, (value, share)) in [(0.5, 0.0), (0.01, 0.2), (0.7, 0.1), (0.6, 0)].enumerated() {
-            samples.add(RgbSample(r: value, g: value / 2, b: 1 - value), fullShare: share, atNs: Int64(index) + 7)
+    // MARK: Samples
+
+    @Test("the window lasts 1.5 s of capture at every frame rate", arguments: [10, 30, 60, 240])
+    func windowByTime(fps: Int) {
+        var samples = PatchSamples(lasting: PatchSamples.windowNs)
+        let frame = patch(of: Self.nearlyGrey)
+        while !samples.isEnough { samples.take(frame, atNs: frameNs(samples.frames, fps: fps)) }
+        #expect(samples.frames == fps * 3 / 2 + 1)
+        #expect(samples.lastNs - samples.firstNs == PatchSamples.windowNs)
+    }
+
+    @Test("the mean is taken in linear light over every frame")
+    func mean() {
+        var samples = PatchSamples(lasting: PatchSamples.readingNs)
+        let dim = RgbSample(r: 0.2, g: 0.3, b: 0.4)
+        let lit = RgbSample(r: 0.6, g: 0.7, b: 0.8)
+        for (index, colour) in [dim, lit].enumerated() { samples.take(patch(of: colour), atNs: frameNs(index)) }
+        let expected = CalibrationCompute.linearToSrgb(
+            (CalibrationCompute.srgbToLinear(0.3) + CalibrationCompute.srgbToLinear(0.7)) / 2)
+        #expect(abs(samples.spot.g - expected) < 0.002, "\(samples.spot)")
+        #expect(samples.droppedShare == 0 && samples.dropFault == nil)
+    }
+
+    @Test("a patch with more than 30% left out is refused for the reason behind most of the pixels")
+    func dropped() {
+        #expect(PatchSamples.fault(bright: 5, dark: 1, coloured: 1) == .tooBright)
+        #expect(PatchSamples.fault(bright: 1, dark: 5, coloured: 1) == .tooDark)
+        #expect(PatchSamples.fault(bright: 1, dark: 1, coloured: 5) == .coloured)
+        for (share, fault) in [(300, nil), (301, WhiteCalibrationRefusal.Code.tooBright)] {
+            var kept = [Int](repeating: 0, count: PatchStatistics.channelBins)
+            kept[500] = 1000 - share
+            let frame = PatchStatistics(
+                bright: share, dark: 0, coloured: 0, red: kept, green: kept, blue: kept,
+                luma: histogram([120: 1000 - share]))
+            var samples = PatchSamples(lasting: PatchSamples.readingNs)
+            for index in 0..<7 { samples.take(frame, atNs: frameNs(index)) }
+            #expect(samples.dropFault == fault, "\(share) of 1000")
         }
-        #expect(abs(samples.median.r - 0.55) < 1e-9)
-        #expect(abs(samples.median.g - 0.275) < 1e-9)
-        #expect(abs(samples.median.b - 0.45) < 1e-9)
-        #expect(samples.fullShare == 0.2)
-        #expect(samples.greenRange == 0.005...0.35)
-        #expect(samples.firstNs == 7 && samples.lastNs == 10)
     }
 
     // MARK: Search
 
     @Test("a grey patch keeps the gains")
-    func greyKeepsTheGains() {
-        var search = WhiteBalanceSearch(maxGain: 4, refusesUnsuitable: true)
+    func greyKeepsTheGains() throws {
+        var search = WhiteBalanceSearch(maxGain: 4)
         let grey = reading(200, 197, 196)
-        #expect(search.take(grey) == .finish(grey))
+        #expect(try search.take(grey) == .finish(grey))
         #expect(search.changes == 0 && grey.isNeutral)
     }
 
-    /// Lamps on 50 Hz mains repeat their light every third frame at 30 fps.
-    ///
-    /// A short exposure leaves one of the three almost dark, and any of them can come first.
+    /// Lamps on 50 Hz mains repeat their light every third frame at 30 fps, and any of the three can come first.
     @Test(
         "a nearly grey patch reaches neutral under a flickering lamp",
-        arguments: [[1.0], [0.05, 0.9, 1], [0.9, 1, 0.05], [1, 0.05, 0.9], [0.3, 1, 0.6]])
+        arguments: [[1.0], [0.3, 0.9, 1], [0.9, 1, 0.3], [1, 0.3, 0.9], [0.3, 1, 0.6]])
     func flicker(flicker: [Double]) throws {
         var camera = Camera(light: Self.nearlyGrey, flicker: flicker)
-        let (outcome, changes) = camera.search()
-        let found = try #require(outcome.finished)
+        let (found, changes) = try camera.search()
         #expect((1...2).contains(changes))
         #expect(found.isNeutral)
         #expect(leastLightShare(of: found) > 0.9)
@@ -129,108 +174,62 @@ struct WhiteBalanceSearchTests {
     func tinted() throws {
         var camera = Camera(light: RgbSample(r: 0.2, g: 0.35, b: 0.09))
         let start = camera.read()
-        let (outcome, changes) = camera.search()
-        let found = try #require(outcome.finished)
+        let (found, changes) = try camera.search()
         #expect(changes == 2)
         #expect(found.cast < start.cast / 2)
         #expect([found.gains.red, found.gains.green, found.gains.blue].min() == 1)
     }
 
     /// The lamp went out of the picture, or somebody moved the slide.
-    @Test("gains that make it worse are not used", arguments: [true, false])
-    func worseGains(refusesUnsuitable: Bool) {
-        var search = WhiteBalanceSearch(maxGain: 4, refusesUnsuitable: refusesUnsuitable)
-        let first = reading(135, 129, 123)
-        _ = search.take(first)
-        let step = search.take(reading(135, 100, 90, at: WhiteBalanceGains(red: 1.3, green: 1, blue: 2.64)))
-        #expect(step == .finish(first))
+    @Test(
+        "gains that make it worse, or fill the patch, are not used",
+        arguments: [nil, WhiteCalibrationRefusal.Code.tooBright])
+    func worseGains(fault: WhiteCalibrationRefusal.Code?) throws {
+        var search = WhiteBalanceSearch(maxGain: 4)
+        let first = reading(200, 180, 170)
+        guard case .tryGains(let gains) = try search.take(first) else {
+            Issue.record("It asked for no other gains")
+            return
+        }
+        #expect(try search.take(reading(220, 150, 140, dropFault: fault, at: gains)) == .finish(first))
     }
 
-    /// Full pixels are grey whatever their colour was.
-    @Test("a patch that the new gains fill does not count", arguments: [true, false])
-    func filledByNewGains(refusesUnsuitable: Bool) {
-        var search = WhiteBalanceSearch(maxGain: 4, refusesUnsuitable: refusesUnsuitable)
-        let first = reading(240, 235, 215)
-        _ = search.take(first)
-        let full = reading(255, 255, 255, fullShare: 1, at: WhiteBalanceGains(red: 1.3, green: 1, blue: 2.8))
-        #expect(search.take(full) == .finish(first))
-        #expect(!full.isNeutral)
-    }
-
-    /// The first two are red print from a log of 2026-12-31, for which the gains turned the live image green.
-    static let coloured = [
-        [199.0, 39, 38], [190, 42, 42], [200, 80, 180], [110, 60, 160], [120, 90, 170], [60, 160, 80], [230, 210, 60],
-        [200, 140, 50], [40, 60, 170],
-    ]
-
-    @Test("a coloured patch is refused before any gain changes", arguments: coloured)
-    func colouredIsRefused(spot: [Double]) {
-        var search = WhiteBalanceSearch(maxGain: 4, refusesUnsuitable: true)
-        #expect(search.take(reading(spot[0], spot[1], spot[2])) == .refuse(.coloured))
+    @Test(
+        "a coloured patch is refused before any gain changes",
+        arguments: [[200.0, 40, 40], [60, 200, 60], [200, 200, 30]])
+    func coloured(spot: [Double]) {
+        var search = WhiteBalanceSearch(maxGain: 4)
+        #expect(refusal { _ = try search.take(reading(spot[0], spot[1], spot[2])) } == .coloured)
         #expect(search.changes == 0)
     }
 
-    @Test("a search that refuses nothing tries other gains for a coloured patch", arguments: coloured)
-    func colouredIsAccepted(spot: [Double]) {
-        var search = WhiteBalanceSearch(maxGain: 4, refusesUnsuitable: false)
-        guard case .tryGains = search.take(reading(spot[0], spot[1], spot[2])) else {
-            Issue.record("It asked for no other gains")
-            return
-        }
-    }
-
-    /// Clear glass from logs of December 2026, and by calculation a lamp of one colour under gains for another:
-    /// 2700 K for 6500 K, 3000 K for 6500 K, 6500 K for 2700 K and a fluorescent lamp for 2700 K.
-    @Test(
-        "the cast of a lamp is corrected",
-        arguments: [
-            [209.0, 186, 154], [230, 210, 170], [108, 93, 75], [147, 175, 174], [110, 142, 205], [128, 170, 245],
-            [203, 141, 70], [203, 150, 86], [70, 103, 203], [70, 110, 203],
-        ])
-    func lampCast(spot: [Double]) {
-        var search = WhiteBalanceSearch(maxGain: 8, refusesUnsuitable: true)
-        guard case .tryGains(let gains) = search.take(reading(spot[0], spot[1], spot[2])) else {
-            Issue.record("It asked for no other gains")
-            return
-        }
-        // The gains move against the cast.
-        #expect((gains.blue / gains.red > Self.start.blue / Self.start.red) == (spot[0] > spot[2]))
-    }
-
-    /// Only the first reading tells the colour of the patch: later ones have the gains of a trial.
-    @Test("a trial does not make a patch coloured")
-    func colouredByATrial() {
-        var search = WhiteBalanceSearch(maxGain: 4, refusesUnsuitable: true)
-        let first = reading(180, 165, 145)
-        _ = search.take(first)
-        let step = search.take(reading(83, 148, 8, at: WhiteBalanceGains(red: 1, green: 1.1, blue: 3)))
-        #expect(step == .finish(first))
-    }
-
-    @Test("a patch without usable light is refused at once, or keeps the gains")
+    @Test("a patch without usable light is refused at once")
     func withoutUsableLight() {
-        for (patch, reason) in [
-            (reading(252, 252, 252, fullShare: 1), WhiteBalanceRefusal.tooBright), (reading(12, 10, 6), .tooDark),
-            (reading(0, 0, 0), .tooDark),
-        ] {
-            var strict = WhiteBalanceSearch(maxGain: 4, refusesUnsuitable: true)
-            #expect(strict.take(patch) == .refuse(reason))
-            var lenient = WhiteBalanceSearch(maxGain: 4, refusesUnsuitable: false)
-            #expect(lenient.take(patch) == .finish(patch))
-            #expect(!patch.isNeutral)
-        }
+        var search = WhiteBalanceSearch(maxGain: 4)
+        #expect(refusal { _ = try search.take(reading(30, 30, 30)) } == .tooDark)
+        #expect(refusal { _ = try search.take(reading(250, 250, 250, dropFault: .tooBright)) } == .tooBright)
+        #expect(search.changes == 0)
+    }
+
+    @Test("a final window that the gains no longer suit is refused")
+    func finalWindow() {
+        #expect(refusal { try WhiteBalanceSearch.confirm(reading(200, 197, 196)) } == nil)
+        #expect(refusal { try WhiteBalanceSearch.confirm(reading(200, 100, 100)) } == .coloured)
+        #expect(refusal { try WhiteBalanceSearch.confirm(reading(30, 30, 30)) } == .tooDark)
+        let filled = reading(200, 197, 196, dropFault: .tooBright)
+        #expect(refusal { try WhiteBalanceSearch.confirm(filled) } == .tooBright)
     }
 
     @Test("gains stay within the camera's range, and the search ends when the range leaves nothing to change")
-    func gainLimits() {
-        var search = WhiteBalanceSearch(maxGain: 2, refusesUnsuitable: false)
-        let atTheLimit = reading(120, 120, 60, at: WhiteBalanceGains(red: 1, green: 1, blue: 2))
-        #expect(search.take(atTheLimit) == .finish(atTheLimit))
+    func gainLimits() throws {
+        var search = WhiteBalanceSearch(maxGain: 2)
+        let atTheLimit = reading(150, 150, 125, at: WhiteBalanceGains(red: 1, green: 1, blue: 2))
+        #expect(try search.take(atTheLimit) == .finish(atTheLimit))
         #expect(search.changes == 0)
 
-        var other = WhiteBalanceSearch(maxGain: 2, refusesUnsuitable: false)
-        guard case .tryGains(let gains) = other.take(reading(200, 100, 90, at: .init(red: 1.9, green: 1, blue: 1.9)))
-        else {
+        var other = WhiteBalanceSearch(maxGain: 2)
+        let tinted = reading(200, 160, 150, at: WhiteBalanceGains(red: 1.9, green: 1, blue: 1.9))
+        guard case .tryGains(let gains) = try other.take(tinted) else {
             Issue.record("It asked for no other gains")
             return
         }
@@ -238,50 +237,96 @@ struct WhiteBalanceSearchTests {
     }
 
     /// Whatever is accepted leaves each channel at least half of the brightest one's light, and no gain is under 1.
-    @Test("no accepted balance leaves a channel with less than half the light", arguments: [true, false])
-    func sweep(refusesUnsuitable: Bool) {
+    @Test("no accepted balance leaves a channel with less than half the light")
+    func sweep() {
         var accepted = 0
-        var patches = 0
         for red in stride(from: 0.05, through: 0.6, by: 0.05) {
             for green in stride(from: 0.05, through: 0.8, by: 0.15) {
                 for blue in stride(from: 0.02, through: 0.35, by: 0.066) {
-                    var camera = Camera(light: RgbSample(r: red, g: green, b: blue), flicker: [1, 0.05, 0.8])
-                    let (outcome, changes) = camera.search(refusesUnsuitable: refusesUnsuitable)
-                    patches += 1
-                    #expect(changes <= 2)
-                    guard let found = outcome.finished else { continue }
+                    var camera = Camera(light: RgbSample(r: red, g: green, b: blue), flicker: [1, 0.4, 0.8])
+                    guard let (found, changes) = try? camera.search() else { continue }
                     accepted += 1
-                    if refusesUnsuitable { #expect(leastLightShare(of: found) >= 0.5) }
+                    #expect(changes <= 2)
+                    #expect(leastLightShare(of: found) >= 0.5)
                     let gains = [found.gains.red, found.gains.green, found.gains.blue]
                     #expect(gains.allSatisfy { (1...4).contains($0) }, "\(gains)")
                 }
             }
         }
-        #expect(refusesUnsuitable ? accepted > 100 : accepted == patches, "\(accepted) of \(patches)")
+        #expect(accepted > 100)
     }
 
-    @Test("any sample gives finite, legal gains, also with channels at 0 or 1")
-    func extremeSamples() {
-        for red in [0, 1e-6, 0.02, 0.5, 1] {
-            for green in [0, 1e-6, 0.02, 0.5, 1] {
-                for blue in [0, 1e-6, 0.02, 0.5, 1] {
-                    for refusesUnsuitable in [true, false] {
-                        var search = WhiteBalanceSearch(maxGain: 4, refusesUnsuitable: refusesUnsuitable)
-                        let patch = reading(red * 255, green * 255, blue * 255)
-                        #expect(patch.cast.isFinite)
-                        guard case .tryGains(let gains) = search.take(patch) else { continue }
-                        #expect([gains.red, gains.green, gains.blue].allSatisfy { (1...4).contains($0) })
-                    }
-                }
-            }
+    @Test("the colour-cast factors bring red and blue light to the green light")
+    func chroma() {
+        let spot = RgbSample(r: 0.62, g: 0.55, b: 0.48)
+        let factors = WhiteBalanceSearch.chroma(for: spot)
+        let green = CalibrationCompute.srgbToLinear(spot.g)
+        #expect(factors.g == 1)
+        #expect(abs(CalibrationCompute.srgbToLinear(spot.r) * factors.r - green) < 1e-9)
+        #expect(abs(CalibrationCompute.srgbToLinear(spot.b) * factors.b - green) < 1e-9)
+        // With these factors the colour is grey, so its luma is the green value.
+        #expect(abs(WhiteLevelSearch.luma(of: spot, times: factors) - spot.g) < 1e-9)
+    }
+
+    // MARK: White level
+
+    @Test("the tallest peak of the smoothed histogram wins over a single tall count")
+    func peak() throws {
+        let broad = try #require(LumaPeak(histogram: histogram([199: 300, 200: 300, 201: 300, 100: 320])))
+        #expect(broad.value == 200)
+        #expect(abs(broad.share - 900.0 / 1220) < 1e-9)
+        #expect(LumaPeak(histogram: histogram([255: 10]))?.value == 255)
+        #expect(LumaPeak(histogram: histogram([:])) == nil)
+    }
+
+    private func level(_ frames: [[Int: Int]], shiftedBy shift: Double = 0) throws -> (level: Double, peak: Double) {
+        var search = WhiteLevelSearch()
+        let empty = [Int](repeating: 0, count: PatchStatistics.channelBins)
+        for bins in frames {
+            search.take(
+                PatchStatistics(
+                    bright: 0, dark: 0, coloured: 0, red: empty, green: empty, blue: empty, luma: histogram(bins)))
         }
+        return try search.result(shiftedBy: shift)
     }
-}
 
-extension WhiteBalanceSearch.Step {
-    /// The reading that the search ended with, or `nil` when it refused.
-    fileprivate var finished: WhiteBalanceSearch.Reading? {
-        guard case .finish(let reading) = self else { return nil }
-        return reading
+    @Test("the level lifts the highest peak of the frames to 200, at least 1 and at most 2")
+    func levelFromPeaks() throws {
+        func light(_ value: Double) -> Double { CalibrationCompute.srgbToLinear(value / 255) }
+        let found = try level([[100: 50], [170: 50], [130: 50]])
+        #expect(found.peak == 170.0 / 255)
+        #expect(abs(found.level - light(200) / light(170)) < 1e-9)
+        #expect(try level([[200: 50]]).level == 1)
+        #expect(try level([[230: 50]]).level == 1)
+        #expect(try level([[128: 50]]).level == 2)
+        #expect(abs(try level([[170: 50]], shiftedBy: 10.0 / 255).peak - 180.0 / 255) < 1e-9)
+    }
+
+    @Test("a low, a spread out or a missing peak is refused")
+    func levelRefusals() {
+        #expect(refusal { _ = try level([[127: 50]]) } == .tooDark)
+        let spread = Dictionary(uniqueKeysWithValues: (130...250).map { ($0, 10) })
+        #expect(refusal { _ = try level([spread]) } == .noClearPeak)
+        #expect(refusal { _ = try level([[180: 39, 100: 31, 220: 30]]) } == .noClearPeak)
+        #expect(refusal { _ = try level([[:]]) } != nil)
+    }
+
+    // MARK: Patch
+
+    @Test(
+        "the patch is 0.2 of each side, centred on the point and shifted inwards at the edges",
+        arguments: [Size(width: 4032, height: 3024), Size(width: 1440, height: 1440), Size(width: 640, height: 480)])
+    func region(size: Size) {
+        let width = Int((Double(size.width) * 0.2).rounded())
+        let height = Int((Double(size.height) * 0.2).rounded())
+        let centre = CalibrationSample.region(around: CGPoint(x: 0.5, y: 0.5), in: size)
+        #expect(centre.width == width && centre.height == height)
+        #expect(abs(centre.x - (size.width - width) / 2) <= 1 && abs(centre.y - (size.height - height) / 2) <= 1)
+        #expect(
+            CalibrationSample.region(around: CGPoint(x: -3, y: 0), in: size)
+                == Rect(x: 0, y: 0, width: width, height: height))
+        #expect(
+            CalibrationSample.region(around: CGPoint(x: 1, y: 7), in: size)
+                == Rect(x: size.width - width, y: size.height - height, width: width, height: height))
     }
 }

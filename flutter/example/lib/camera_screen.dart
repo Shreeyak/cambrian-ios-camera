@@ -65,6 +65,25 @@ class _CameraScreenState extends State<CameraScreen> {
     }
   }
 
+  /// Calibrates white from the patch around a tap. The preview fills its area,
+  /// so a fraction of the area is the same fraction of the frame.
+  Future<void> _calibrateWhite(Offset tap, Size area) async {
+    String message;
+    try {
+      final result = await _engine.calibrateWhitePatch(
+          x: tap.dx / area.width, y: tap.dy / area.height);
+      final refusal = result.refusal;
+      message = refusal == null
+          ? 'White calibrated.'
+          : '${refusal.message} ${refusal.advice}';
+    } on CameraException catch (e) {
+      message = 'White calibration failed: ${e.message}';
+    }
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
+  }
+
   Future<void> _capture() async {
     try {
       final path =
@@ -118,7 +137,15 @@ class _CameraScreenState extends State<CameraScreen> {
         granted: caps == null
             ? const Center(child: CircularProgressIndicator())
             : Stack(children: [
-                Positioned.fill(child: PreviewWidget(engine: _engine)),
+                Positioned.fill(
+                  child: Builder(
+                    builder: (area) => GestureDetector(
+                      onTapUp: (tap) =>
+                          _calibrateWhite(tap.localPosition, area.size!),
+                      child: PreviewWidget(engine: _engine),
+                    ),
+                  ),
+                ),
                 Positioned(
                   top: 0,
                   left: 0,

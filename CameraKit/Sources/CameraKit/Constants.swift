@@ -35,25 +35,14 @@ enum Constants {
     // Session-only teardown budget for setResolution (03-camera-session.md).
     static let resolutionResizeTimeoutSeconds: Double = 5.0
     // Stage 04 — color pipeline + sample-center-patch (architecture/constants.md).
-    /// Square center-patch size in pixels for the calibration center-patch sampler
-    /// (`dispatchCenterPatchOnNatural`) (constants.md line 35).
+    /// Side in pixels of the square that black-point calibration reads (constants.md line 35).
     static let centerPatchSizePx: Int = 96
-    /// Per-side trim ratio for the patch sampler's trimmed mean.
-    ///
-    /// 0.075 ≡ 7.5 % bottom + 7.5 % top discarded per channel. Chosen to reject
-    /// hot pixels and specular highlights without sacrificing too much sample
-    /// area on a 96² patch (~691 of 9216 px per side at 7.5 %).
-    static let centerPatchTrimRatio: Double = 0.075
     // MARK: - linear-normalization-stage — color-normalization constants
 
-    /// White-point calibration target in **display (gamma) space**: 250/255.
+    /// The value in **display (gamma) space** that the white level lifts a patch's peak to: 200/255.
     ///
-    /// The neutralized white reference is lifted to this level (≈ 250 in uint8),
-    /// not a forced 1.0 — keeps the reference balanced without mandatory highlight
-    /// clipping. Converted to linear before forming the white-point scale. Raise
-    /// toward 1.0 for a pure-white DL feed. Build-time only (color-normalization
-    /// design D6).
-    static let whitePointTargetDisplay: Double = 250.0 / 255.0  // ≈ 0.9804
+    /// Lines on the slide are up to 2.4 times as bright as the glass, so the glass stays well below full.
+    static let whitePointTargetDisplay: Double = 200.0 / 255.0
 
     /// Black-point noise margin as a **σ-multiplier**: `offset = mean + k·σ`.
     ///

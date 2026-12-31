@@ -86,9 +86,8 @@ actor MockCameraEngine: CameraEngineProtocol {
     }
     func startRecording(options: RecordingOptions) async throws -> RecordingStart { startResult }
     func stopRecording() async throws -> String { stopResult }
-    func calibrateWhite(whitePoint: Bool) async throws -> CalibrationResult {
-        let s = RgbSample(r: 0.5, g: 0.5, b: 0.5)
-        return CalibrationResult(before: s, after: s, converged: true, iterations: 1)
+    func calibrateWhitePatch(at samplePoint: CGPoint) async throws -> WhiteCalibrationResult {
+        .refused(WhiteCalibrationRefusal(code: .noNewPicture))
     }
     func calibrateBlack() async throws -> BlackPointDebug {
         let s = BlackPointChannelStats(offsetLinear: 0, meanGamma: 0, minGamma: 0, maxGamma: 0)
@@ -98,7 +97,8 @@ actor MockCameraEngine: CameraEngineProtocol {
     func disableWhiteBalance() async {}
     func enableWhitePoint() async throws {}
     func disableWhitePoint() async {}
-    func clearWhiteBalance() async {}
+    func clearWhiteBalance() async throws {}
+    func clearWhiteLevel() async throws {}
     func enableBlackPoint() async throws {}
     func disableBlackPoint() async {}
     func clearBlackPoint() async {}

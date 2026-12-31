@@ -7,11 +7,12 @@ import 'package:cambrian_ios_camera/src/pigeon/cambrian_ios_camera_api.g.dart'
     as g;
 import 'mocks/mocks.mocks.dart';
 
-g.CalibrationResult _fakeResult() => g.CalibrationResult(
-      before: g.RgbSample(r: 0.5, g: 0.5, b: 0.5),
-      after: g.RgbSample(r: 0.5, g: 0.5, b: 0.5),
-      converged: true,
-      iterations: 1,
+g.WhiteCalibrationResult _fakeResult() => g.WhiteCalibrationResult(
+      refusal: g.WhiteCalibrationRefusal(
+        code: g.WhiteRefusalCode.tooDark,
+        message: 'The patch is too dark.',
+        advice: 'Add light.',
+      ),
     );
 
 void main() {
@@ -22,14 +23,11 @@ void main() {
     engine = CameraEngineTesting.create(api: api);
   });
 
-  test('calibrateWhite passes whitePoint and returns result', () async {
+  test('calibrateWhitePatch passes the point and returns the result', () async {
     final r = _fakeResult();
-    when(api.calibrateWhite(any)).thenAnswer((_) async => r);
-    expect(await engine.calibrateWhite(whitePoint: false), r);
-    verify(api.calibrateWhite(false)).called(1);
-    // Default is brightfield (white point on).
-    expect(await engine.calibrateWhite(), r);
-    verify(api.calibrateWhite(true)).called(1);
+    when(api.calibrateWhitePatch(any, any)).thenAnswer((_) async => r);
+    expect(await engine.calibrateWhitePatch(x: 0.25, y: 0.75), r);
+    verify(api.calibrateWhitePatch(0.25, 0.75)).called(1);
   });
   test('calibration toggles forward to the host api', () async {
     when(api.enableWhiteBalance()).thenAnswer((_) async {});
@@ -40,6 +38,9 @@ void main() {
     when(api.enableBlackPoint()).thenAnswer((_) async {});
     when(api.disableBlackPoint()).thenAnswer((_) async {});
     when(api.clearBlackPoint()).thenAnswer((_) async {});
+    when(api.clearWhiteLevel()).thenAnswer((_) async {});
+    await engine.clearWhiteLevel();
+    verify(api.clearWhiteLevel()).called(1);
     await engine.enableWhiteBalance();
     await engine.disableWhiteBalance();
     await engine.enableWhitePoint();

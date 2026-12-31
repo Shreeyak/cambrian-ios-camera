@@ -165,80 +165,7 @@ let n = Double(keptCount)
 let m = s / n
 let v = max(0, sq / n - m * m)
 ⋮----
-public static func whiteBalanceResidual(
-⋮----
-let lr = max(eps, srgbToLinear(whiteSample.r))
-let lg = max(eps, srgbToLinear(whiteSample.g))
-let lb = max(eps, srgbToLinear(whiteSample.b))
-let meanLin = (lr + lg + lb) / 3.0
-let targetLin = srgbToLinear(Constants.whitePointTargetDisplay)
-let chroma = RgbSample(r: meanLin / lr, g: meanLin / lg, b: meanLin / lb)
-let level = targetLin / meanLin
-```
-
-## File: CameraKit/Sources/CameraKit/CalibrationResult.swift
-```swift
-public struct CalibrationResult: Sendable, Hashable {
-⋮----
-public let before: RgbSample
-⋮----
-public let after: RgbSample
-⋮----
-public let converged: Bool
-⋮----
-public let iterations: Int
-⋮----
-public let sample: CalibrationSample?
-⋮----
-public let beforeGains: WhiteBalanceGains?
-⋮----
-public let afterGains: WhiteBalanceGains?
-⋮----
-public let refusal: WhiteBalanceRefusal?
-⋮----
-public init(
-⋮----
-public enum WhiteBalanceStep: String, Sendable, Hashable, CaseIterable {
-⋮----
-public struct WhiteBalanceSnapshot: Sendable, Hashable {
-⋮----
-public let gains: WhiteBalanceGains?
-⋮----
-public let chroma: RgbSample
-public let isChromaEnabled: Bool
-⋮----
-public let whitePointLevel: Double
-public let isWhitePointEnabled: Bool
-⋮----
-let isCalibrated: Bool
-⋮----
-init(gains: WhiteBalanceGains?, processing: ProcessingParameters, isCalibrated: Bool) {
-⋮----
-func applied(to processing: ProcessingParameters) -> ProcessingParameters {
-var next = processing
-⋮----
-public struct CalibrationSample: Sendable, Hashable {
-⋮----
-public let region: Rect
-⋮----
-public let imageSize: Size
-⋮----
-public let beforeTimestampNs: Int64
-⋮----
-public let afterTimestampNs: Int64
-⋮----
-public init(region: Rect, imageSize: Size, beforeTimestampNs: Int64, afterTimestampNs: Int64) {
-⋮----
-public var normalizedRegion: CGRect {
-let width = Double(imageSize.width)
-let height = Double(imageSize.height)
-⋮----
-public static func region(around point: CGPoint?, in imageSize: Size) -> Rect {
-let side = min(
-⋮----
-func origin(_ fraction: CGFloat?, _ length: Int) -> Int {
-let fraction = fraction.flatMap { $0.isFinite ? min(max(Double($0), 0), 1) : nil } ?? 0.5
-let start = (fraction * Double(length) - Double(side) / 2).rounded(.down)
+static func linearToSrgb(_ c: Double) -> Double {
 ```
 
 ## File: CameraKit/Sources/CameraKit/CameraEngine+Lifecycle.swift
@@ -366,6 +293,8 @@ private var isRestoringWhiteBalance = false
 private var isWhiteBalanceBusy: Bool { calibrationTask != nil || isRestoringWhiteBalance }
 ⋮----
 private var isWhiteBalanceCalibrated = false
+⋮----
+private var automaticWhiteBalanceGains: WhiteBalanceGains?
 private nonisolated let frameResultContinuationBox =
 ⋮----
 private let cachedFrameResultStream = Mailbox<AsyncStream<FrameResult>>()
@@ -698,45 +627,58 @@ let deadline = ContinuousClock.now + CameraWait.nextFrame(frame: lockedFrameDura
 ⋮----
 func awaitAESettled() async {
 ⋮----
-public func calibrateWhite(whitePoint: Bool = true) async throws -> CalibrationResult {
+public func calibrateWhitePatch(at samplePoint: CGPoint) async throws -> WhiteCalibrationResult {
 ⋮----
-public func calibrateWhite(
+let task = Task<WhiteCalibrationResult, Error> { [self] in
 ⋮----
-public func balanceWhite(
-⋮----
-private func calibrateWhite(
-⋮----
-let task = Task<CalibrationResult, Error> { [self] in
+var earlier: EarlierWhiteBalance?
 ⋮----
 let maxGain = try await maxWhiteBalanceGain()
-let earlier = try await earlierWhiteBalance(maxGain: maxGain)
+let before = try await earlierWhiteBalance(maxGain: maxGain)
 ⋮----
-private func searchWhite(
+let start = automaticWhiteBalanceGains ?? before.gains
+let found = try await measureWhite(
 ⋮----
-var search = search
-let first = try await readPatch(region, at: earlier.gains, of: pipeline)
+private func measureWhite(
+⋮----
+let region = CalibrationSample.region(around: samplePoint, in: pipeline.outputSize)
+var search = WhiteBalanceSearch(maxGain: maxGain)
+let first = try await readPatch(region, at: start, of: pipeline)
 var latest = first
-var step = search.take(first)
+var step = try search.take(first)
 ⋮----
-var found = first
-var refusal: WhiteBalanceRefusal?
+var tap =
 ⋮----
-let refused = refusal?.rawValue ?? "no"
+let provisional = WhiteBalanceSearch.chroma(for: best.spot)
 ⋮----
-private func readPatch(
+var correction = currentProcessing ?? .identity
+⋮----
+var samples = PatchSamples(lasting: PatchSamples.windowNs)
+var levels = WhiteLevelSearch()
+⋮----
+let frame = try await pipeline.patchStatistics(region, of: tap, correctedBy: correction)
+⋮----
+let window = WhiteBalanceSearch.Reading(
+⋮----
+let chroma = WhiteBalanceSearch.chroma(for: window.spot)
+let shift =
+⋮----
+private func settledTap(
 ⋮----
 var tap = try await naturalTap(appliedAt: lockGains(gains), of: pipeline)
 ⋮----
-var samples = PatchSamples()
+private func readPatch(
 ⋮----
-let spot = samples.median
+var tap = try await settledTap(at: gains, of: pipeline)
+var samples = PatchSamples(lasting: PatchSamples.readingNs)
 ⋮----
-private func keepWhite(_ reading: WhiteBalanceSearch.Reading, upTo lastStep: WhiteBalanceStep) async throws {
+let spot = samples.spot
+⋮----
+private func keepWhite(_ calibration: WhiteCalibration) async throws {
 ⋮----
 var manual = CameraSettings()
 ⋮----
-let residual = CalibrationCompute.whiteBalanceResidual(whiteSample: reading.spot)
-var proc = currentProcessing ?? .identity
+var processing = currentProcessing ?? .identity
 ⋮----
 private struct EarlierWhiteBalance {
 let state: WhiteBalanceSnapshot
@@ -763,6 +705,7 @@ private func currentWhiteBalance() async throws -> WhiteBalanceSnapshot {
 ⋮----
 let processing = currentProcessing ?? .identity
 let isCalibrated = isWhiteBalanceCalibrated
+let automatic = automaticWhiteBalanceGains
 ⋮----
 let maxGain = await device.maxWhiteBalanceGain
 func supported(_ gain: Double) -> Float { min(maxGain, max(1, Float(gain))) }
@@ -796,7 +739,9 @@ public func enableWhitePoint() async throws {
 ⋮----
 public func disableWhitePoint() async {
 ⋮----
-public func clearWhiteBalance() async {
+public func clearWhiteBalance() async throws {
+⋮----
+public func clearWhiteLevel() async throws {
 ⋮----
 public func enableBlackPoint() async throws {
 ⋮----
@@ -1037,14 +982,15 @@ func captureNaturalPictureBuffer() async throws -> PixelHandle
 func startRecording(options: RecordingOptions) async throws -> RecordingStart
 func stopRecording() async throws -> String
 ⋮----
-func calibrateWhite(whitePoint: Bool) async throws -> CalibrationResult
+func calibrateWhitePatch(at samplePoint: CGPoint) async throws -> WhiteCalibrationResult
 func calibrateBlack() async throws -> BlackPointDebug
 ⋮----
 func enableWhiteBalance() async throws
 func disableWhiteBalance() async
 func enableWhitePoint() async throws
 func disableWhitePoint() async
-func clearWhiteBalance() async
+func clearWhiteBalance() async throws
+func clearWhiteLevel() async throws
 func enableBlackPoint() async throws
 func disableBlackPoint() async
 func clearBlackPoint() async
@@ -1420,7 +1366,7 @@ public var whitePointEnabled: Bool
 ⋮----
 public static let identity = ProcessingParameters()
 ⋮----
-var hasWhiteBalanceFactors: Bool {
+var hasColourCastFactors: Bool {
 ⋮----
 private enum CodingKeys: String, CodingKey {
 ⋮----
@@ -1748,9 +1694,7 @@ static let resolutionResizeTimeoutSeconds: Double = 5.0
 ⋮----
 static let centerPatchSizePx: Int = 96
 ⋮----
-static let centerPatchTrimRatio: Double = 0.075
-⋮----
-static let whitePointTargetDisplay: Double = 250.0 / 255.0
+static let whitePointTargetDisplay: Double = 200.0 / 255.0
 ⋮----
 static let blackPointSigmaK: Double = 1.5
 ⋮----
@@ -1827,8 +1771,6 @@ public let isFatal: Bool
 public init(code: ErrorCode, message: String, isFatal: Bool) {
 ⋮----
 public enum EngineError: Error, Sendable {
-⋮----
-public enum WhiteBalanceCalibrationFailure: String, Sendable, Hashable, CaseIterable {
 ⋮----
 public var errorDescription: String? { message }
 ⋮----
@@ -2008,8 +1950,7 @@ let bpB = p.blackPointEnabled ? p.blackPointB : 0.0
 let chromaR = p.wbChromaEnabled ? p.wbChromaR : 1.0
 let chromaG = p.wbChromaEnabled ? p.wbChromaG : 1.0
 let chromaB = p.wbChromaEnabled ? p.wbChromaB : 1.0
-⋮----
-let level = (p.whitePointEnabled && p.wbChromaEnabled) ? p.whitePointLevel : 1.0
+let level = p.whitePointEnabled ? p.whitePointLevel : 1.0
 let gainR = chromaR * level
 let gainG = chromaG * level
 let gainB = chromaB * level
@@ -2031,9 +1972,10 @@ init(
 static func full(width: Int, height: Int) -> CropUniform {
 ⋮----
 struct PatchUniform {
-var patchSize: UInt32
-var patchOriginX: UInt32
-var patchOriginY: UInt32
+⋮----
+var brightValue: Float
+var darkValue: Float
+var colouredValue: Float
 ⋮----
 private let naturalPool: CVPixelBufferPool
 private let processedPool: CVPixelBufferPool
@@ -2108,10 +2050,7 @@ let naturalTapArmed = ManagedAtomic<Bool>(false)
 ⋮----
 private let yuvToRgbaPSO: MTLComputePipelineState
 private let colorTransformPSO: MTLComputePipelineState
-private let centerPatchPSO: MTLComputePipelineState
-private let patchBufferR: MTLBuffer
-private let patchBufferG: MTLBuffer
-private let patchBufferB: MTLBuffer
+private let patchStatisticsPSO: MTLComputePipelineState
 ⋮----
 let uniforms: Mutex<UniformStorage>
 private let texturePool: TexturePoolManager
@@ -2154,9 +2093,6 @@ var p = writePacked
 let fn: MTLFunction
 ⋮----
 var psos: [MTLComputePipelineState] = []
-⋮----
-let patchPixelCount = Constants.centerPatchSizePx * Constants.centerPatchSizePx
-let patchByteSize = patchPixelCount * MemoryLayout<Float>.stride
 ⋮----
 private func encodeGradedCore(
 ⋮----
@@ -2274,29 +2210,19 @@ let baseShorter = min(
 let curShorter = min(captureSize.width, captureSize.height)
 let scaled = Int(
 ⋮----
-func samplePatch(_ region: Rect, of tap: NaturalTap) async throws -> RgbSample {
-⋮----
-func measurePatch(
+func patchStatistics(
 ⋮----
 let tex = tap.texture
-let patchSize = region.width
 ⋮----
 var uniform = PatchUniform(
 ⋮----
-let bufR = patchBufferR
-let bufG = patchBufferG
-let bufB = patchBufferB
+var correction = ProcessingParameters.identity
 ⋮----
-let count = patchSize * patchSize
-let trimCount = Int(Double(count) * Constants.centerPatchTrimRatio)
-let r = trimmedMean(buffer: bufR, count: count, trim: trimCount)
-let g = trimmedMean(buffer: bufG, count: count, trim: trimCount)
-let b = trimmedMean(buffer: bufB, count: count, trim: trimCount)
-let channels = [bufR, bufG, bufB].map { $0.contents().bindMemory(to: Float.self, capacity: count) }
-let fullValue = Float(WhiteBalanceSearch.fullValue)
-let fullCount = (0..<count).count(where: { index in channels.contains { $0[index] >= fullValue } })
+var color = ColorUniform(correction)
 ⋮----
-func dispatchCenterPatchOnNatural() async throws -> RgbSample {
+let length = PatchStatistics.counterCount * MemoryLayout<UInt32>.stride
+⋮----
+let values = UnsafeBufferPointer(
 ⋮----
 func readbackNaturalCenterRegion(
 ⋮----
@@ -2313,14 +2239,6 @@ let groups = MTLSize(width: (s + 15) / 16, height: (s + 15) / 16, depth: 1)
 ⋮----
 let half = buf.contents().bindMemory(to: UInt16.self, capacity: s * s * 4)
 var pixels = [SIMD3<Float>](repeating: SIMD3<Float>(repeating: 0), count: s * s)
-⋮----
-private func trimmedMean(buffer: MTLBuffer, count: Int, trim: Int) -> Float {
-let ptr = buffer.contents().bindMemory(to: Float.self, capacity: count)
-var values = Array(UnsafeBufferPointer(start: ptr, count: count))
-⋮----
-let lo = trim
-let hi = count - trim
-var sum: Float = 0
 ⋮----
 func setGateForTest(_ open: Bool) {
 ⋮----
@@ -2423,6 +2341,95 @@ let resolved: URL
 ⋮----
 let home = NSHomeDirectory()
 let homeFromPrivate = "/private" + home
+```
+
+## File: CameraKit/Sources/CameraKit/PatchStatistics.swift
+```swift
+struct PatchStatistics: Sendable, Hashable {
+⋮----
+static let brightValue = 249.5 / 255
+⋮----
+static let darkValue = 15.5 / 255
+⋮----
+static let colouredValue = 50.0 / 255
+⋮----
+static let mostDroppedShare = 0.3
+static let channelBins = 1024
+static let lumaBins = 256
+⋮----
+static let counterCount = 3 + 3 * channelBins + lumaBins
+⋮----
+let bright: Int
+⋮----
+let dark: Int
+⋮----
+let coloured: Int
+let red: [Int]
+let green: [Int]
+let blue: [Int]
+⋮----
+let luma: [Int]
+⋮----
+init(bright: Int, dark: Int, coloured: Int, red: [Int], green: [Int], blue: [Int], luma: [Int]) {
+⋮----
+init(counters: [Int]) {
+⋮----
+func slice(_ start: Int, _ length: Int) -> [Int] { Array(counters[start..<start + length]) }
+⋮----
+var kept: Int { green.reduce(0, +) }
+⋮----
+var droppedShare: Double {
+let dropped = bright + dark + coloured
+let total = dropped + kept
+⋮----
+var meanLight: RgbSample? {
+func mean(_ histogram: [Int]) -> Double? {
+var sum = 0.0
+var count = 0
+⋮----
+struct LumaPeak: Sendable, Hashable {
+⋮----
+private static let sigma = 2.0
+⋮----
+private static let reach = 10
+⋮----
+let value: Int
+⋮----
+let share: Double
+⋮----
+init(value: Int, share: Double) {
+⋮----
+init?(histogram: [Int]) {
+let total = histogram.reduce(0, +)
+⋮----
+let radius = Int((3 * Self.sigma).rounded(.up))
+let weights = (-radius...radius).map { exp(-Double($0 * $0) / (2 * Self.sigma * Self.sigma)) }
+var best = 0
+var bestHeight = -1.0
+⋮----
+var weightSum = 0.0
+⋮----
+let near = histogram[max(0, best - Self.reach)...min(histogram.count - 1, best + Self.reach)]
+⋮----
+struct WhiteLevelSearch: Sendable {
+static let highestLevel = 2.0
+private static let leastPeak = 128
+private static let leastShare = 0.4
+⋮----
+private(set) var peak: LumaPeak?
+private var drops = (bright: 0, dark: 0, coloured: 0)
+⋮----
+mutating func take(_ frame: PatchStatistics) {
+⋮----
+func result(shiftedBy shift: Double = 0) throws -> (level: Double, peak: Double) {
+⋮----
+let value = min(max(Double(peak.value) / 255 + shift, 0), 1)
+⋮----
+static func luma(of spot: RgbSample, times chroma: RgbSample) -> Double {
+func corrected(_ value: Double, _ factor: Double) -> Double {
+⋮----
+static func level(lifting value: Double) -> Double {
+let level =
 ```
 
 ## File: CameraKit/Sources/CameraKit/Permissions.swift
@@ -2995,28 +3002,38 @@ public static func disarmAll(_ pair: WatchdogPair) { pair.disarmAll() }
 
 ## File: CameraKit/Sources/CameraKit/WhiteBalanceSearch.swift
 ```swift
-public enum WhiteBalanceRefusal: String, Sendable, Hashable, CaseIterable {
-⋮----
 struct PatchSamples: Sendable {
-private static let leastFrames = 6
-private static let leastNs: Int64 = 200_000_000
 ⋮----
-private(set) var colours: [RgbSample] = []
+static let readingNs: Int64 = 200_000_000
 ⋮----
-private(set) var fullShare = 0.0
+static let windowNs: Int64 = 1_500_000_000
+⋮----
+private let lastingNs: Int64
+⋮----
+private var sum = (r: 0.0, g: 0.0, b: 0.0)
+private var kept = 0
+private var drops = (bright: 0, dark: 0, coloured: 0)
+private(set) var frames = 0
 private(set) var firstNs: Int64 = 0
 private(set) var lastNs: Int64 = 0
 ⋮----
-mutating func add(_ colour: RgbSample, fullShare: Double, atNs timestampNs: Int64) {
+init(lasting lastingNs: Int64) {
 ⋮----
-var isEnough: Bool { colours.count >= Self.leastFrames && lastNs - firstNs >= Self.leastNs }
+var isEnough: Bool { frames > 0 && lastNs - firstNs >= lastingNs }
 ⋮----
-var median: RgbSample {
-func median(_ channel: KeyPath<RgbSample, Double>) -> Double {
-let values = colours.map { $0[keyPath: channel] }.sorted()
+mutating func take(_ frame: PatchStatistics, atNs timestampNs: Int64) {
 ⋮----
-var greenRange: ClosedRange<Double> {
-let greens = colours.map(\.g)
+let pixels = Double(frame.kept)
+⋮----
+var spot: RgbSample {
+func channel(_ light: Double) -> Double {
+⋮----
+var droppedShare: Double {
+let dropped = drops.bright + drops.dark + drops.coloured
+⋮----
+var dropFault: WhiteCalibrationRefusal.Code? {
+⋮----
+static func fault(bright: Int, dark: Int, coloured: Int) -> WhiteCalibrationRefusal.Code {
 ⋮----
 struct WhiteBalanceSearch: Sendable {
 ⋮----
@@ -3025,23 +3042,21 @@ let gains: WhiteBalanceGains
 ⋮----
 let spot: RgbSample
 ⋮----
-let fullShare: Double
+let dropFault: WhiteCalibrationRefusal.Code?
 ⋮----
-let timestampNs: Int64
+var firstNs: Int64 = 0
+var lastNs: Int64 = 0
 ⋮----
 var cast: Double {
 let high = max(spot.r, spot.g, spot.b)
 ⋮----
-var fault: WhiteBalanceRefusal? {
+var fault: WhiteCalibrationRefusal.Code? {
 ⋮----
 var isNeutral: Bool { fault == nil && cast <= WhiteBalanceSearch.neutralCast }
 ⋮----
 enum Step: Sendable, Hashable {
 ⋮----
 static let neutralCast = 0.04
-⋮----
-static let fullValue = 249.5 / 255
-private static let mostFullShare = 0.05
 ⋮----
 private static let darkValue = 50.0 / 255
 ⋮----
@@ -3058,38 +3073,123 @@ private static let mostPerChange = 2.0
 private static let leastValue = 1.0 / 255
 ⋮----
 private let maxGain: Float
-private let refusesUnsuitable: Bool
 private var best: Reading?
 ⋮----
 private(set) var changes = 0
 ⋮----
-init(maxGain: Float, refusesUnsuitable: Bool) {
+init(maxGain: Float) {
 ⋮----
-mutating func take(_ reading: Reading) -> Step {
+mutating func take(_ reading: Reading) throws -> Step {
 ⋮----
 let next = gains(after: reading)
 ⋮----
-private func finish(with reading: Reading, otherwise refusal: WhiteBalanceRefusal) -> Step {
-let light = Self.light(of: reading.spot)
-let share = min(light.r, light.g, light.b) / max(light.r, light.g, light.b)
+private func finish(with reading: Reading, otherwise code: WhiteCalibrationRefusal.Code) throws -> Step {
+⋮----
+private static func keepsEnoughLight(_ spot: RgbSample) -> Bool {
+let light = light(of: spot)
+⋮----
+static func confirm(_ window: Reading) throws {
+⋮----
+static func chroma(for spot: RgbSample) -> RgbSample {
 ⋮----
 private func gains(after reading: Reading) -> WhiteBalanceGains {
 let spot = reading.spot
-let mean = (spot.r + spot.g + spot.b) / 3
 func moved(_ gain: Float, _ value: Double) -> Double {
-let ratio = mean / max(value, Self.leastValue)
+let ratio = spot.g / max(value, Self.leastValue)
 ⋮----
 let red = moved(reading.gains.red, spot.r)
-let green = moved(reading.gains.green, spot.g)
+let green = Double(reading.gains.green)
 let blue = moved(reading.gains.blue, spot.b)
 let least = min(red, green, blue)
 func supported(_ gain: Double) -> Float { min(maxGain, max(1, Float(gain / least))) }
 ⋮----
 static func isColoured(_ spot: RgbSample) -> Bool {
-let light = light(of: spot)
+⋮----
 let greenShift = light.g / (light.r * light.b).squareRoot()
 let darkest = max(min(spot.r, spot.g, spot.b), leastValue)
 let brightest = max(spot.r, spot.g, spot.b, leastValue)
 ⋮----
 private static func light(of spot: RgbSample) -> RgbSample {
+```
+
+## File: CameraKit/Sources/CameraKit/WhiteCalibration.swift
+```swift
+public enum WhiteCalibrationResult: Sendable, Hashable {
+⋮----
+public struct WhiteCalibration: Sendable, Hashable {
+⋮----
+public let gains: WhiteBalanceGains
+⋮----
+public let chroma: RgbSample
+⋮----
+public let level: Double
+⋮----
+public let spot: RgbSample
+⋮----
+public let peak: Double
+⋮----
+public let gainChanges: Int
+⋮----
+public let sample: CalibrationSample
+⋮----
+public init(
+⋮----
+public struct WhiteCalibrationRefusal: Error, Sendable, Hashable, LocalizedError {
+public enum Code: String, Sendable, Hashable, CaseIterable {
+⋮----
+public let code: Code
+⋮----
+public init(code: Code) {
+⋮----
+public var message: String {
+⋮----
+public var advice: String {
+⋮----
+public var errorDescription: String? { "\(message) \(advice)" }
+⋮----
+public struct WhiteBalanceSnapshot: Sendable, Hashable {
+⋮----
+public let gains: WhiteBalanceGains?
+⋮----
+public let isChromaEnabled: Bool
+⋮----
+public let whitePointLevel: Double
+public let isWhitePointEnabled: Bool
+⋮----
+let isCalibrated: Bool
+⋮----
+let automaticGains: WhiteBalanceGains?
+⋮----
+init(
+⋮----
+func applied(to processing: ProcessingParameters) -> ProcessingParameters {
+var next = processing
+⋮----
+public struct CalibrationSample: Sendable, Hashable {
+⋮----
+public static let patchFraction = 0.2
+⋮----
+public let region: Rect
+⋮----
+public let imageSize: Size
+⋮----
+public let firstTimestampNs: Int64
+⋮----
+public let lastTimestampNs: Int64
+⋮----
+public init(region: Rect, imageSize: Size, firstTimestampNs: Int64, lastTimestampNs: Int64) {
+⋮----
+public var normalizedRegion: CGRect {
+let width = Double(imageSize.width)
+let height = Double(imageSize.height)
+⋮----
+public static func region(around point: CGPoint, in imageSize: Size) -> Rect {
+func side(_ length: Int) -> Int {
+⋮----
+func origin(_ fraction: CGFloat, _ length: Int, _ side: Int) -> Int {
+let fraction = fraction.isFinite ? min(max(Double(fraction), 0), 1) : 0
+let start = (fraction * Double(length) - Double(side) / 2).rounded(.down)
+⋮----
+let width = side(imageSize.width)
+let height = side(imageSize.height)
 ```

@@ -26,7 +26,8 @@ Dart plugin at `v2.0.x` / `v2.1.0`.)
 > .primary` and to stop using `StreamId.natural`.
 
 > [!NOTE]
-> **Upgrading past `v2.2.0`?** See "Changes after v2.2.0" at the end.
+> **Upgrading past `v2.2.0`?** See "Changes after v2.2.0" and the sections after it.
+> `v3.0.0` removes the white calibration calls that this guide names.
 
 ---
 
@@ -350,36 +351,49 @@ These land in `v2.3.0`.
 
 ---
 
-## 8. Changes in v2.4.0
+## 8. Changes in v3.0.0
 
-- **White calibration does not follow a flickering lamp any more.** `calibrateWhite` judged
-  each change of the hardware gains by one frame. Under a lamp on mains power a short
-  exposure gives each frame another light, and the gains then followed the flicker. It now
-  takes the median of at least six frames over at least 0.2 s for each reading, changes the
-  gains at most twice, and uses the gains with the best reading.
-- **New: `balanceWhite(at:upTo:)`** does the same and refuses a patch that is too bright, too
-  dark or clearly coloured. It then returns with `CalibrationResult.refusal` set and the
-  white balance as it was. `upTo: .hardwareGains` leaves CameraKit's own corrections alone,
-  for an app that sets them itself. `calibrateWhite` still accepts every patch.
-- **Cancelling the `Task` that calls `calibrateWhite` now stops the calibration**, brings
-  back the earlier white balance and throws `CancellationError`. Previously the calibration
-  ran to its end.
-- **`calibrateWhite` starts from the gains in force.** Previously it first returned the
-  camera to automatic white balance, which showed as a change of colour. Under a lamp of
-  another colour two changes of the gains may not reach neutral; the colour-cast correction
-  removes the rest, and a second call brings the gains closer. A dark or clipped patch keeps
-  the gains.
-- **A calibration takes one to three readings of about ten frames**: 0.4 to 1.5 s at 30
-  frames per second, and 2 to 7 s at 5.
-- **Fields of `CalibrationResult` that mean something else now**, in Swift and in Dart:
-  - `converged` is `true` when the gains alone brought the patch within 4% of neutral
-    (previously 2%). A calibration without a sample point is measured too (previously always
-    `true`), and a dark or clipped patch gives `false`.
-  - `iterations` counts the other gains that were tried, 0 to 2. Previously it was 1 or more.
-  - `before` is measured at the gains in force, and `sample` has the times of the last frame
-    of each reading. The two times are the same when the gains did not change.
-- **New: `CalibrationResult.beforeGains` and `afterGains`**, the hardware gains before and
-  after.
-- **At fewer than 10 frames per second, calls that set gains wait up to four frames** for the
-  camera to confirm them, instead of 400 ms. A calibration could read a frame with the
-  earlier gains.
+### One call for white balance and white level
+
+`calibrateWhite(whitePoint:)` and `calibrateWhite(whitePoint:at:)` are removed. Call
+`calibrateWhitePatch(at:)` with the point the operator tapped; there is no default point.
+In Dart it is `calibrateWhitePatch(x:y:)`.
+
+```swift
+switch try await engine.calibrateWhitePatch(at: point) {
+case .calibrated(let values): show(values.sample.normalizedRegion)
+case .refused(let refusal): show(refusal.errorDescription ?? refusal.message)
+}
+```
+
+- The patch is 0.2 of the image's width by 0.2 of its height, centred on the point and
+  shifted inwards at an edge. `CalibrationSample.region(around:in:)` gives the same rectangle.
+- A refusal is a result, not an error, and changes nothing. Its `code` is `tooBright`,
+  `tooDark`, `noClearPeak`, `coloured` or `noNewPicture`.
+- Pixels with a channel of 250 or more, or 15 or less, are left out. A patch with more than
+  30% of such pixels is refused.
+- The balance is the mean light over 1.5 s of capture, at every frame rate. The level lifts
+  the patch's most frequent brightness to 200 of 255, by a factor from 1 to 2.
+- A calibration takes about 2 to 4 s: longer when the gains have to change, and at low
+  frame rates.
+- Every calibration starts from the automatic white balance gains held before the first one.
+- Cancelling the calling `Task` brings back the earlier state.
+
+`CalibrationResult`, `EngineError.whiteBalanceCalibrationFailed` and
+`WhiteBalanceCalibrationFailure` are removed.
+
+### Balance and level are separate
+
+- `clearWhiteBalance()` returns to automatic white balance and keeps the level. It now
+  throws `calibrationInProgress` during a calibration, so call it with `try`.
+- New: `clearWhiteLevel()` removes the level and keeps the balance.
+- The level applies without a balance, also in automatic white balance.
+  `disableWhiteBalance()` leaves it on, and `enableWhitePoint()` needs only a stored level.
+
+### Capture format
+
+- New: `OpenConfiguration.binning` chooses binned or unbinned formats. The default,
+  `.automatic`, opens the same format as before. The frame-rate ranges in
+  `SessionCapabilities` say which are binned (`isBinned`).
+- Waits for the camera follow the frame rate, so calls that set gains, focus or exposure
+  allow longer at low frame rates.

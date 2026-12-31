@@ -133,6 +133,14 @@ enum CameraErrorCode: Int {
   case calibrationFailed = 20
 }
 
+enum WhiteRefusalCode: Int {
+  case tooBright = 0
+  case tooDark = 1
+  case noClearPeak = 2
+  case coloured = 3
+  case noNewPicture = 4
+}
+
 /// Generated class from Pigeon that represents data sent in messages.
 struct PSize {
   var width: Int64
@@ -619,34 +627,112 @@ struct RgbSample {
   }
 }
 
+/// The values that one patch gave, and where it was, in output pixels.
+///
 /// Generated class from Pigeon that represents data sent in messages.
-struct CalibrationResult {
-  var before: RgbSample
-  var after: RgbSample
-  var converged: Bool
-  var iterations: Int64
+struct WhiteCalibration {
+  var gainR: Double
+  var gainG: Double
+  var gainB: Double
+  var chroma: RgbSample
+  var level: Double
+  var spot: RgbSample
+  var peak: Double
+  var gainChanges: Int64
+  var patch: PRect
 
 
   // swift-format-ignore: AlwaysUseLowerCamelCase
-  static func fromList(_ pigeonVar_list: [Any?]) -> CalibrationResult? {
-    let before = pigeonVar_list[0] as! RgbSample
-    let after = pigeonVar_list[1] as! RgbSample
-    let converged = pigeonVar_list[2] as! Bool
-    let iterations = pigeonVar_list[3] as! Int64
+  static func fromList(_ pigeonVar_list: [Any?]) -> WhiteCalibration? {
+    let gainR = pigeonVar_list[0] as! Double
+    let gainG = pigeonVar_list[1] as! Double
+    let gainB = pigeonVar_list[2] as! Double
+    let chroma = pigeonVar_list[3] as! RgbSample
+    let level = pigeonVar_list[4] as! Double
+    let spot = pigeonVar_list[5] as! RgbSample
+    let peak = pigeonVar_list[6] as! Double
+    let gainChanges = pigeonVar_list[7] as! Int64
+    let patch = pigeonVar_list[8] as! PRect
 
-    return CalibrationResult(
-      before: before,
-      after: after,
-      converged: converged,
-      iterations: iterations
+    return WhiteCalibration(
+      gainR: gainR,
+      gainG: gainG,
+      gainB: gainB,
+      chroma: chroma,
+      level: level,
+      spot: spot,
+      peak: peak,
+      gainChanges: gainChanges,
+      patch: patch
     )
   }
   func toList() -> [Any?] {
     return [
-      before,
-      after,
-      converged,
-      iterations,
+      gainR,
+      gainG,
+      gainB,
+      chroma,
+      level,
+      spot,
+      peak,
+      gainChanges,
+      patch,
+    ]
+  }
+}
+
+/// Why a white calibration changed nothing, in words for the operator.
+///
+/// Generated class from Pigeon that represents data sent in messages.
+struct WhiteCalibrationRefusal {
+  var code: WhiteRefusalCode
+  var message: String
+  var advice: String
+
+
+  // swift-format-ignore: AlwaysUseLowerCamelCase
+  static func fromList(_ pigeonVar_list: [Any?]) -> WhiteCalibrationRefusal? {
+    let code = pigeonVar_list[0] as! WhiteRefusalCode
+    let message = pigeonVar_list[1] as! String
+    let advice = pigeonVar_list[2] as! String
+
+    return WhiteCalibrationRefusal(
+      code: code,
+      message: message,
+      advice: advice
+    )
+  }
+  func toList() -> [Any?] {
+    return [
+      code,
+      message,
+      advice,
+    ]
+  }
+}
+
+/// Exactly one of the two is set.
+///
+/// Generated class from Pigeon that represents data sent in messages.
+struct WhiteCalibrationResult {
+  var calibration: WhiteCalibration? = nil
+  var refusal: WhiteCalibrationRefusal? = nil
+
+
+  // swift-format-ignore: AlwaysUseLowerCamelCase
+  static func fromList(_ pigeonVar_list: [Any?]) -> WhiteCalibrationResult? {
+    let calibration: WhiteCalibration? = nilOrValue(pigeonVar_list[0])
+    let refusal: WhiteCalibrationRefusal? = nilOrValue(pigeonVar_list[1])
+
+    return WhiteCalibrationResult(
+      calibration: calibration,
+      refusal: refusal
+    )
+  }
+  func toList() -> [Any?] {
+    return [
+      calibration,
+      refusal,
     ]
   }
 }
@@ -731,34 +817,44 @@ private class CambrianIosCameraApiPigeonCodecReader: FlutterStandardReader {
       }
       return nil
     case 137:
-      return PSize.fromList(self.readValue() as! [Any?])
+      let enumResultAsInt: Int? = nilOrValue(self.readValue() as! Int?)
+      if let enumResultAsInt = enumResultAsInt {
+        return WhiteRefusalCode(rawValue: enumResultAsInt)
+      }
+      return nil
     case 138:
-      return PRect.fromList(self.readValue() as! [Any?])
+      return PSize.fromList(self.readValue() as! [Any?])
     case 139:
-      return OpenConfiguration.fromList(self.readValue() as! [Any?])
+      return PRect.fromList(self.readValue() as! [Any?])
     case 140:
-      return PFrameRateRange.fromList(self.readValue() as! [Any?])
+      return OpenConfiguration.fromList(self.readValue() as! [Any?])
     case 141:
-      return SessionCapabilities.fromList(self.readValue() as! [Any?])
+      return PFrameRateRange.fromList(self.readValue() as! [Any?])
     case 142:
-      return CameraSettings.fromList(self.readValue() as! [Any?])
+      return SessionCapabilities.fromList(self.readValue() as! [Any?])
     case 143:
-      return ProcessingParameters.fromList(self.readValue() as! [Any?])
+      return CameraSettings.fromList(self.readValue() as! [Any?])
     case 144:
-      return StreamConfiguration.fromList(self.readValue() as! [Any?])
+      return ProcessingParameters.fromList(self.readValue() as! [Any?])
     case 145:
-      return FrameResult.fromList(self.readValue() as! [Any?])
+      return StreamConfiguration.fromList(self.readValue() as! [Any?])
     case 146:
-      return RecordingOptions.fromList(self.readValue() as! [Any?])
+      return FrameResult.fromList(self.readValue() as! [Any?])
     case 147:
-      return RecordingStart.fromList(self.readValue() as! [Any?])
+      return RecordingOptions.fromList(self.readValue() as! [Any?])
     case 148:
-      return RecordingStateValue.fromList(self.readValue() as! [Any?])
+      return RecordingStart.fromList(self.readValue() as! [Any?])
     case 149:
-      return RgbSample.fromList(self.readValue() as! [Any?])
+      return RecordingStateValue.fromList(self.readValue() as! [Any?])
     case 150:
-      return CalibrationResult.fromList(self.readValue() as! [Any?])
+      return RgbSample.fromList(self.readValue() as! [Any?])
     case 151:
+      return WhiteCalibration.fromList(self.readValue() as! [Any?])
+    case 152:
+      return WhiteCalibrationRefusal.fromList(self.readValue() as! [Any?])
+    case 153:
+      return WhiteCalibrationResult.fromList(self.readValue() as! [Any?])
+    case 154:
       return CameraError.fromList(self.readValue() as! [Any?])
     default:
       return super.readValue(ofType: type)
@@ -792,50 +888,59 @@ private class CambrianIosCameraApiPigeonCodecWriter: FlutterStandardWriter {
     } else if let value = value as? CameraErrorCode {
       super.writeByte(136)
       super.writeValue(value.rawValue)
-    } else if let value = value as? PSize {
+    } else if let value = value as? WhiteRefusalCode {
       super.writeByte(137)
-      super.writeValue(value.toList())
-    } else if let value = value as? PRect {
+      super.writeValue(value.rawValue)
+    } else if let value = value as? PSize {
       super.writeByte(138)
       super.writeValue(value.toList())
-    } else if let value = value as? OpenConfiguration {
+    } else if let value = value as? PRect {
       super.writeByte(139)
       super.writeValue(value.toList())
-    } else if let value = value as? PFrameRateRange {
+    } else if let value = value as? OpenConfiguration {
       super.writeByte(140)
       super.writeValue(value.toList())
-    } else if let value = value as? SessionCapabilities {
+    } else if let value = value as? PFrameRateRange {
       super.writeByte(141)
       super.writeValue(value.toList())
-    } else if let value = value as? CameraSettings {
+    } else if let value = value as? SessionCapabilities {
       super.writeByte(142)
       super.writeValue(value.toList())
-    } else if let value = value as? ProcessingParameters {
+    } else if let value = value as? CameraSettings {
       super.writeByte(143)
       super.writeValue(value.toList())
-    } else if let value = value as? StreamConfiguration {
+    } else if let value = value as? ProcessingParameters {
       super.writeByte(144)
       super.writeValue(value.toList())
-    } else if let value = value as? FrameResult {
+    } else if let value = value as? StreamConfiguration {
       super.writeByte(145)
       super.writeValue(value.toList())
-    } else if let value = value as? RecordingOptions {
+    } else if let value = value as? FrameResult {
       super.writeByte(146)
       super.writeValue(value.toList())
-    } else if let value = value as? RecordingStart {
+    } else if let value = value as? RecordingOptions {
       super.writeByte(147)
       super.writeValue(value.toList())
-    } else if let value = value as? RecordingStateValue {
+    } else if let value = value as? RecordingStart {
       super.writeByte(148)
       super.writeValue(value.toList())
-    } else if let value = value as? RgbSample {
+    } else if let value = value as? RecordingStateValue {
       super.writeByte(149)
       super.writeValue(value.toList())
-    } else if let value = value as? CalibrationResult {
+    } else if let value = value as? RgbSample {
       super.writeByte(150)
       super.writeValue(value.toList())
-    } else if let value = value as? CameraError {
+    } else if let value = value as? WhiteCalibration {
       super.writeByte(151)
+      super.writeValue(value.toList())
+    } else if let value = value as? WhiteCalibrationRefusal {
+      super.writeByte(152)
+      super.writeValue(value.toList())
+    } else if let value = value as? WhiteCalibrationResult {
+      super.writeByte(153)
+      super.writeValue(value.toList())
+    } else if let value = value as? CameraError {
+      super.writeByte(154)
       super.writeValue(value.toList())
     } else {
       super.writeValue(value)
@@ -875,7 +980,7 @@ protocol CameraEngineHostApi {
   func captureNaturalPicture(outputPath: String?, photosDestination: PhotosDestination, completion: @escaping (Result<String, Error>) -> Void)
   func startRecording(options: RecordingOptions, completion: @escaping (Result<RecordingStart, Error>) -> Void)
   func stopRecording(completion: @escaping (Result<String, Error>) -> Void)
-  func calibrateWhite(whitePoint: Bool, completion: @escaping (Result<CalibrationResult, Error>) -> Void)
+  func calibrateWhitePatch(x: Double, y: Double, completion: @escaping (Result<WhiteCalibrationResult, Error>) -> Void)
   /// Calibrate the linear black point from a dark field. Returns nothing on
   /// success; throws (CameraErrorCode.calibrationFailed) when the field isn't
   /// dark enough. Replaces the removed calibrateBlackBalance.
@@ -885,6 +990,7 @@ protocol CameraEngineHostApi {
   func enableWhitePoint(completion: @escaping (Result<Void, Error>) -> Void)
   func disableWhitePoint(completion: @escaping (Result<Void, Error>) -> Void)
   func clearWhiteBalance(completion: @escaping (Result<Void, Error>) -> Void)
+  func clearWhiteLevel(completion: @escaping (Result<Void, Error>) -> Void)
   func enableBlackPoint(completion: @escaping (Result<Void, Error>) -> Void)
   func disableBlackPoint(completion: @escaping (Result<Void, Error>) -> Void)
   func clearBlackPoint(completion: @escaping (Result<Void, Error>) -> Void)
@@ -1111,12 +1217,13 @@ class CameraEngineHostApiSetup {
     } else {
       stopRecordingChannel.setMessageHandler(nil)
     }
-    let calibrateWhiteChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.cambrian_ios_camera.CameraEngineHostApi.calibrateWhite\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    let calibrateWhitePatchChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.cambrian_ios_camera.CameraEngineHostApi.calibrateWhitePatch\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
     if let api = api {
-      calibrateWhiteChannel.setMessageHandler { message, reply in
+      calibrateWhitePatchChannel.setMessageHandler { message, reply in
         let args = message as! [Any?]
-        let whitePointArg = args[0] as! Bool
-        api.calibrateWhite(whitePoint: whitePointArg) { result in
+        let xArg = args[0] as! Double
+        let yArg = args[1] as! Double
+        api.calibrateWhitePatch(x: xArg, y: yArg) { result in
           switch result {
           case .success(let res):
             reply(wrapResult(res))
@@ -1126,7 +1233,7 @@ class CameraEngineHostApiSetup {
         }
       }
     } else {
-      calibrateWhiteChannel.setMessageHandler(nil)
+      calibrateWhitePatchChannel.setMessageHandler(nil)
     }
     /// Calibrate the linear black point from a dark field. Returns nothing on
     /// success; throws (CameraErrorCode.calibrationFailed) when the field isn't
@@ -1220,6 +1327,21 @@ class CameraEngineHostApiSetup {
       }
     } else {
       clearWhiteBalanceChannel.setMessageHandler(nil)
+    }
+    let clearWhiteLevelChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.cambrian_ios_camera.CameraEngineHostApi.clearWhiteLevel\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      clearWhiteLevelChannel.setMessageHandler { _, reply in
+        api.clearWhiteLevel { result in
+          switch result {
+          case .success:
+            reply(wrapResult(nil))
+          case .failure(let error):
+            reply(wrapError(error))
+          }
+        }
+      }
+    } else {
+      clearWhiteLevelChannel.setMessageHandler(nil)
     }
     let enableBlackPointChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.cambrian_ios_camera.CameraEngineHostApi.enableBlackPoint\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
     if let api = api {

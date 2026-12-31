@@ -283,13 +283,12 @@ extension CambrianIosCameraPlugin: CameraEngineHostApi {
 
     // MARK: - Calibration
 
-    func calibrateWhite(
-        whitePoint: Bool,
-        completion: @escaping (Result<CalibrationResult, any Error>) -> Void
+    func calibrateWhitePatch(
+        x: Double, y: Double,
+        completion: @escaping (Result<WhiteCalibrationResult, any Error>) -> Void
     ) {
         guardOpenReturning(completion) { engine in
-            let r = try await engine.calibrateWhite(whitePoint: whitePoint)
-            return r.toPigeon()
+            try await engine.calibrateWhitePatch(at: CGPoint(x: x, y: y)).toPigeon()
         }
     }
 
@@ -306,7 +305,7 @@ extension CambrianIosCameraPlugin: CameraEngineHostApi {
 
     // Calibration toggles (§8.2). enable* propagate EngineError.{whiteBalance,
     // blackPoint}NotCalibrated → CameraErrorCode.invalidState via asPigeonError();
-    // disable*/clear* never throw.
+    // disable* never throw; clearWhite* throw during a calibration.
     func enableWhiteBalance(completion: @escaping (Result<Void, any Error>) -> Void) {
         guardOpen(completion) { try await $0.enableWhiteBalance() }
     }
@@ -320,7 +319,10 @@ extension CambrianIosCameraPlugin: CameraEngineHostApi {
         guardOpen(completion) { await $0.disableWhitePoint() }
     }
     func clearWhiteBalance(completion: @escaping (Result<Void, any Error>) -> Void) {
-        guardOpen(completion) { await $0.clearWhiteBalance() }
+        guardOpen(completion) { try await $0.clearWhiteBalance() }
+    }
+    func clearWhiteLevel(completion: @escaping (Result<Void, any Error>) -> Void) {
+        guardOpen(completion) { try await $0.clearWhiteLevel() }
     }
     func enableBlackPoint(completion: @escaping (Result<Void, any Error>) -> Void) {
         guardOpen(completion) { try await $0.enableBlackPoint() }
