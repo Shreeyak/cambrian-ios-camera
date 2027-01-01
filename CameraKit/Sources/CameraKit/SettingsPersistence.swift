@@ -48,6 +48,21 @@ enum SettingsPersistence {
         defaults.set(data, forKey: processingKey)
     }
 
+    static let whitePatchKey = "CameraKit.WhitePatch"
+
+    static func saveWhitePatch(_ patch: WhitePatch?, defaults: UserDefaults = .standard) {
+        guard let patch, let data = try? JSONEncoder().encode(patch) else {
+            defaults.removeObject(forKey: whitePatchKey)
+            return
+        }
+        defaults.set(data, forKey: whitePatchKey)
+    }
+
+    static func loadWhitePatch(defaults: UserDefaults = .standard) -> WhitePatch? {
+        guard let data = defaults.data(forKey: whitePatchKey) else { return nil }
+        return try? JSONDecoder().decode(WhitePatch.self, from: data)
+    }
+
     /// Load persisted `ProcessingParameters`.
     ///
     /// The key is **not** bumped for linear-normalization-stage: old `…v2` blobs
@@ -57,7 +72,7 @@ enum SettingsPersistence {
     /// *values* instead of resetting, while new normalization fields come up at
     /// identity/disabled. The legacy black-balance is removed entirely (breaking,
     /// tasks.md §4): its persisted keys are ignored (not applied, not migrated) and
-    /// the black point is recalibrated fresh via the new `calibrateBlack`.
+    /// the black point is calibrated fresh.
     static func loadProcessing(defaults: UserDefaults = .standard) -> ProcessingParameters? {
         guard let data = defaults.data(forKey: processingKey) else { return nil }
         return try? JSONDecoder().decode(ProcessingParameters.self, from: data)

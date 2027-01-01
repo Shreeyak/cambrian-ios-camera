@@ -107,11 +107,14 @@ public struct WhiteBalanceSnapshot: Sendable, Hashable {
     let isCalibrated: Bool
     /// The automatic gains held before the first calibration, from which the next one starts.
     let automaticGains: WhiteBalanceGains?
+    /// What the calibration measured, from which its factors follow for another black.
+    let whitePatch: WhitePatch?
 
     init(
         gains: WhiteBalanceGains?, processing: ProcessingParameters, isCalibrated: Bool,
-        automaticGains: WhiteBalanceGains?
+        automaticGains: WhiteBalanceGains?, whitePatch: WhitePatch? = nil
     ) {
+        self.whitePatch = whitePatch
         self.gains = gains
         self.isCalibrated = isCalibrated
         self.automaticGains = automaticGains

@@ -101,25 +101,30 @@ struct LumaPeak: Sendable, Hashable {
     init?(histogram: [Int]) {
         let total = histogram.reduce(0, +)
         guard total > 0 else { return nil }
-        let radius = Int((3 * Self.sigma).rounded(.up))
-        let weights = (-radius...radius).map { exp(-Double($0 * $0) / (2 * Self.sigma * Self.sigma)) }
         var best = 0
         var bestHeight = -1.0
-        for bin in histogram.indices {
+        for (bin, height) in Self.smoothed(histogram).enumerated() where height > bestHeight {
+            best = bin
+            bestHeight = height
+        }
+        let near = histogram[max(0, best - Self.reach)...min(histogram.count - 1, best + Self.reach)]
+        value = best
+        share = Double(near.reduce(0, +)) / Double(total)
+    }
+
+    /// `histogram` smoothed with a Gaussian of `sigma`, cut off at its ends.
+    static func smoothed(_ histogram: [Int]) -> [Double] {
+        let radius = Int((3 * sigma).rounded(.up))
+        let weights = (-radius...radius).map { exp(-Double($0 * $0) / (2 * sigma * sigma)) }
+        return histogram.indices.map { bin in
             var sum = 0.0
             var weightSum = 0.0
             for offset in -radius...radius where histogram.indices.contains(bin + offset) {
                 sum += weights[offset + radius] * Double(histogram[bin + offset])
                 weightSum += weights[offset + radius]
             }
-            if sum / weightSum > bestHeight {
-                best = bin
-                bestHeight = sum / weightSum
-            }
+            return sum / weightSum
         }
-        let near = histogram[max(0, best - Self.reach)...min(histogram.count - 1, best + Self.reach)]
-        value = best
-        share = Double(near.reduce(0, +)) / Double(total)
     }
 }
 

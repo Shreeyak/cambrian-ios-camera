@@ -59,7 +59,7 @@ public protocol CameraEngineProtocol: Actor {
     // MARK: Calibration
     // Full procedures: sample → compute → enable.
     func calibrateWhitePatch(at samplePoint: CGPoint) async throws -> WhiteCalibrationResult
-    func calibrateBlack() async throws -> BlackPointDebug
+    func calibrateBlackPatch(at samplePoint: CGPoint) async throws -> BlackCalibrationResult
     // Independent toggles on the stored coefficients (no resampling).
     func enableWhiteBalance() async throws
     func disableWhiteBalance() async
@@ -70,6 +70,8 @@ public protocol CameraEngineProtocol: Actor {
     func enableBlackPoint() async throws
     func disableBlackPoint() async
     func clearBlackPoint() async
+    func clearBlackBalance() async
+    func clearBlackLevel() async
 
     // MARK: Texture bridge
     nonisolated func currentPixelBuffer(stream: StreamId) -> CVPixelBuffer?

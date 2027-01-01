@@ -112,8 +112,11 @@ class CambrianIosCameraPlugin :
     override fun calibrateWhitePatch(x: Double, y: Double, callback: (Result<WhiteCalibrationResult>) -> Unit) =
         callback(Result.failure(iosOnly("calibrateWhitePatch")))
 
-    override fun calibrateBlack(callback: (Result<Unit>) -> Unit) =
-        callback(Result.failure(iosOnly("calibrateBlack")))
+    override fun calibrateBlackPatch(x: Double, y: Double, callback: (Result<BlackCalibrationResult>) -> Unit) =
+        callback(Result.failure(iosOnly("calibrateBlackPatch")))
+
+    override fun calibrationValues(callback: (Result<CalibrationValues?>) -> Unit) =
+        callback(Result.failure(iosOnly("calibrationValues")))
 
     override fun enableWhiteBalance(callback: (Result<Unit>) -> Unit) =
         callback(Result.failure(iosOnly("enableWhiteBalance")))
@@ -141,6 +144,12 @@ class CambrianIosCameraPlugin :
 
     override fun clearBlackPoint(callback: (Result<Unit>) -> Unit) =
         callback(Result.failure(iosOnly("clearBlackPoint")))
+
+    override fun clearBlackBalance(callback: (Result<Unit>) -> Unit) =
+        callback(Result.failure(iosOnly("clearBlackBalance")))
+
+    override fun clearBlackLevel(callback: (Result<Unit>) -> Unit) =
+        callback(Result.failure(iosOnly("clearBlackLevel")))
 
     override fun createPreviewTexture(stream: StreamId, callback: (Result<Long>) -> Unit) =
         callback(Result.failure(iosOnly("createPreviewTexture")))

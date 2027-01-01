@@ -16,8 +16,9 @@ in the table below to find its file.
 | --- | --- |
 | `AppLifecyclePhase` | [lifecycle.md](lifecycle.md) |
 | `BinningPreference` | [configuration.md](configuration.md) |
-| `BlackPointChannelStats` | [calibration.md](calibration.md) |
-| `BlackPointDebug` | [calibration.md](calibration.md) |
+| `BlackCalibration` | [calibration.md](calibration.md) |
+| `BlackCalibrationRefusal` | [calibration.md](calibration.md) |
+| `BlackCalibrationResult` | [calibration.md](calibration.md) |
 | `CalibrationSample` | [calibration.md](calibration.md) |
 | `CameraEngine` | [camera-engine.md](camera-engine.md) |
 | `CameraEngineProtocol` | [camera-engine.md](camera-engine.md) |
@@ -74,7 +75,7 @@ in the table below to find its file.
 - [Configuration](configuration.md): `OpenConfiguration`, `SessionCapabilities`, `PhotoQualityPrioritization`, `FrameRateRange`, `BinningPreference`, `StreamConfiguration`, `Size`, `Rect`
 - [Camera Settings](camera-settings.md): `CameraSettings`, `CameraMode`, `WhiteBalanceMode`, `WhiteBalancePreset`, `CameraPosition`
 - [Image Processing](image-processing.md): `ProcessingParameters`
-- [Calibration](calibration.md): `WhiteCalibrationResult`, `WhiteCalibration`, `WhiteCalibrationRefusal`, `CalibrationSample`, `WhiteBalanceSnapshot`, `RgbSample`, `WhiteBalanceGains`, `BlackPointDebug`, `BlackPointChannelStats`
+- [Calibration](calibration.md): `WhiteCalibrationResult`, `WhiteCalibration`, `WhiteCalibrationRefusal`, `CalibrationSample`, `WhiteBalanceSnapshot`, `RgbSample`, `WhiteBalanceGains`, `BlackCalibrationResult`, `BlackCalibration`, `BlackCalibrationRefusal`
 - [Recording](recording.md): `RecordingOptions`, `RecordingStart`, `RecordingState`, `PhotosDestination`
 - [Stills](stills.md): `StillCaptureOutput`
 - [Session State](session-state.md): `SessionState`, `StreamId`

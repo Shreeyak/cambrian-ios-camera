@@ -384,14 +384,27 @@ public struct ProcessingParameters: Sendable, Hashable, Codable {
 
     // MARK: - linear-normalization-stage (applied in linear light, pre-grade)
 
-    /// Per-channel linear black point that offsets dark values toward 0 (identity `0`).
+    /// Per-channel black, as light (sRGB-decoded), that is subtracted from each pixel (identity `0`).
     ///
     /// Folded into the normalization affine `b` term when `blackPointEnabled`.
-    /// Derived statistically (`mean + blackPointSigmaK·σ`) from a dark field.
+    /// `CameraEngine.calibrateBlackPatch(at:)` measures it. It is the sum of the black level,
+    /// `blackLevel`, and the black balance, `blackBalance`.
     public var blackPointR: Double
     public var blackPointG: Double
     public var blackPointB: Double
     public var blackPointEnabled: Bool
+
+    /// The black level: the part of the black that all channels share, the smallest of the three.
+    ///
+    /// 0 means none. `CameraEngine.clearBlackLevel()` removes it and keeps `blackBalance`.
+    public var blackLevel: Double { min(blackPointR, blackPointG, blackPointB) }
+
+    /// The black balance: what each channel's black has above `blackLevel`.
+    ///
+    /// All 0 means none. `CameraEngine.clearBlackBalance()` removes it and keeps `blackLevel`.
+    public var blackBalance: RgbSample {
+        RgbSample(r: blackPointR - blackLevel, g: blackPointG - blackLevel, b: blackPointB - blackLevel)
+    }
 
     /// Per-channel white-balance chroma residual gain (identity `1`).
     ///

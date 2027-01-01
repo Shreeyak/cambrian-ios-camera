@@ -1,6 +1,7 @@
 # Calibration
 
-White calibration (white balance and white level) and black-point calibration.
+White calibration (white balance and white level) and black calibration (black level and black
+balance).
 
 Assumes you have read <doc:06-controlling-the-camera>.
 
@@ -107,32 +108,59 @@ Use `.manual`, not `.locked`: `.manual` sets the calibrated gains, which the eng
 through a close and reopen, while `.locked` holds the gains that automatic white balance has
 just reached.
 
-## Black-point calibration
+## Black calibration
 
-``CameraEngine/calibrateBlack()`` derives a per-channel linear black point from a
-dark field and applies it (subtracted in linear light, before the grade — a
-dark-field/pedestal subtraction, *not* a range-stretching levels black point).
-Point the camera at a uniformly dark/black field, then call it. It **throws**
-``EngineError/blackPointCalibrationFailed(reason:)`` when the field isn't dark
-enough — too little of the sampled patch reads as near-black — leaving any
-existing black point untouched. `calibrationPatchSizePx` is the size of its patch,
-in the centre of the image.
+The operator taps a spot that should be black, and
+``CameraEngine/calibrateBlackPatch(at:)`` measures the patch there:
 
 ```swift
-do {
-    let debug = try await engine.calibrateBlack()
-    // The black point is now calibrated and enabled.
-} catch {
-    // Field wasn't dark enough — show the error and let the user retry.
+switch try await engine.calibrateBlackPatch(at: point) {
+case .calibrated(let values):
+    drawBox(values.sample.normalizedRegion)
+case .refused(let refusal):
+    show(refusal.message, refusal.advice)     // nothing has changed
 }
 ```
 
-Toggle a calibrated black point with ``CameraEngine/enableBlackPoint()`` (throws
-``EngineError/blackPointNotCalibrated`` if never calibrated) /
-``CameraEngine/disableBlackPoint()``, and discard it with
-``CameraEngine/clearBlackPoint()``.
+The patch is the one of the white calibration. It is read on the image as the camera delivers
+it, over 1.5 s of capture at every frame rate, and every pixel counts. In each frame the tallest
+smoothed brightness peak below 64 of 255 that holds at least 5% of the patch is found, and the
+black of each colour is the 95th percentile of the pixels within 10 of it. If every frame has
+such a peak, the brightest frame counts. If only some do, at least 3, the darkest of them
+counts, because the others show a lamp's light.
+
+A refused call returns ``BlackCalibrationRefusal`` and changes nothing:
+
+- `tooBright` — no such peak, or a colour's black is above 64.
+- `coloured` — the blacks of the colours are more than 30 apart.
+- `noNewPicture` — the camera delivered no new frame.
+
+The black is subtracted from each channel in linear light, before the white balance, the white
+level and the grade. It works with or without a white calibration. Whenever the black in force
+changes, CameraKit works out the factors of the last white calibration again, without a new
+measurement; read them from ``CameraEngine/currentProcessingParametersSnapshot()``.
+
+A black measured with another exposure, ISO or white balance no longer fits, so calibrate again
+after changing them.
+
+### Black level and black balance
+
+One tap measures both. The black level, ``ProcessingParameters/blackLevel``, is the smallest of
+the three blacks and is subtracted from all channels. The black balance,
+``ProcessingParameters/blackBalance``, is what each channel's black has above the level. Both
+are in linear light; ``BlackCalibration`` gives them in camera values. A value of 0 means none.
+
+| | Clear |
+|---|---|
+| Black balance | ``CameraEngine/clearBlackBalance()`` |
+| Black level | ``CameraEngine/clearBlackLevel()`` |
+| Both | ``CameraEngine/clearBlackPoint()`` |
+
+``CameraEngine/disableBlackPoint()`` and ``CameraEngine/enableBlackPoint()`` switch both off and
+on; `enable` throws ``EngineError/blackPointNotCalibrated`` when there is no stored black.
 
 ## Reference integration
 
 `ios_example_app/ios_example_app/UI/CalibrationViewModel.swift` calls
-``CameraEngine/calibrateWhitePatch(at:)`` with the tapped point.
+``CameraEngine/calibrateWhitePatch(at:)`` and ``CameraEngine/calibrateBlackPatch(at:)`` with the
+tapped point.

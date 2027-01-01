@@ -108,8 +108,7 @@ public struct CameraView: View {
     /// half was removed — CameraKit delivers one streamed lane now, so the demo
     /// shows one preview. The MTKView renders the frame aspect-fit + centered
     /// (see `MTKViewRepresentable`), so the on-screen image is WYSIWYG: the texture
-    /// center maps to the preview center, where the calibration reticle sits and
-    /// where calibration samples its patch.
+    /// center maps to the preview center, which the calibration marks rely on.
     private var previewArea: some View {
         MTKViewRepresentable(
             textureAccessor: { viewModel.display.processedTex },
@@ -316,9 +315,9 @@ public struct CameraView: View {
 
     /// The calibration marks, while the sidebar is open.
     ///
-    /// A tap on the preview calibrates white from the patch centred there, drawn in yellow. The
-    /// white square in the centre is what black-point calibration reads. The preview shows the
-    /// frame aspect-fit and centered.
+    /// A tap on the preview calibrates white from the patch centred there, drawn in yellow, or
+    /// black after "Calibrate" under Black, drawn in cyan. The preview shows the frame aspect-fit
+    /// and centered.
     private func calibrationReticleLayer() -> some View {
         GeometryReader { geo in
             if sidebarVisible, let tex = viewModel.display.processedTex {
@@ -333,31 +332,38 @@ public struct CameraView: View {
                     .contentShape(Rectangle())
                     .onTapGesture { location in
                         guard frame.contains(location) else { return }
-                        viewModel.calibration.calibrateWB(
-                            at: CGPoint(
-                                x: (location.x - frame.minX) / frame.width,
-                                y: (location.y - frame.minY) / frame.height))
+                        let point = CGPoint(
+                            x: (location.x - frame.minX) / frame.width,
+                            y: (location.y - frame.minY) / frame.height)
+                        if viewModel.calibration.blackTapArmed {
+                            viewModel.calibration.calibrateBP(at: point)
+                        } else {
+                            viewModel.calibration.calibrateWB(at: point)
+                        }
                     }
-                let side = CGFloat(CameraEngine.calibrationPatchSizePx) * scale
-                Rectangle()
-                    .stroke(Color.white.opacity(0.6), lineWidth: 1)
-                    .frame(width: side, height: side)
-                    .position(x: frame.midX, y: frame.midY)
-                    .allowsHitTesting(false)
+                let size = Size(width: tex.width, height: tex.height)
                 if let point = viewModel.calibration.whitePatchPoint {
-                    let patch = CalibrationSample.region(
-                        around: point, in: Size(width: tex.width, height: tex.height))
-                    RoundedRectangle(cornerRadius: 2)
-                        .stroke(Color.yellow, lineWidth: 1.5)
-                        .frame(width: CGFloat(patch.width) * scale, height: CGFloat(patch.height) * scale)
-                        .position(
-                            x: frame.minX + (CGFloat(patch.x) + CGFloat(patch.width) / 2) * scale,
-                            y: frame.minY + (CGFloat(patch.y) + CGFloat(patch.height) / 2) * scale)
-                        .allowsHitTesting(false)
+                    patchOutline(around: point, in: size, frame: frame, scale: scale, color: .yellow)
+                }
+                if let point = viewModel.calibration.blackPatchPoint {
+                    patchOutline(around: point, in: size, frame: frame, scale: scale, color: .cyan)
                 }
             }
         }
         .ignoresSafeArea()
+    }
+
+    private func patchOutline(
+        around point: CGPoint, in size: Size, frame: CGRect, scale: CGFloat, color: Color
+    ) -> some View {
+        let patch = CalibrationSample.region(around: point, in: size)
+        return RoundedRectangle(cornerRadius: 2)
+            .stroke(color, lineWidth: 1.5)
+            .frame(width: CGFloat(patch.width) * scale, height: CGFloat(patch.height) * scale)
+            .position(
+                x: frame.minX + (CGFloat(patch.x) + CGFloat(patch.width) / 2) * scale,
+                y: frame.minY + (CGFloat(patch.y) + CGFloat(patch.height) / 2) * scale)
+            .allowsHitTesting(false)
     }
 
     // MARK: - Calibration sidebar
@@ -487,31 +493,39 @@ public struct CameraView: View {
                 }
             }
 
-            // Black point row (linear-normalization-stage) — point at a dark field
-            // and tap; the engine derives the linear black point (mean + k·σ) and
-            // enables it. The background should snap to solid black.
+            // Black row: "Calibrate" makes the next tap on the preview measure black there.
             VStack(alignment: .leading, spacing: 6) {
-                Text("Black Point").foregroundStyle(.white.opacity(0.7)).font(.caption)
+                Text("Black").foregroundStyle(.white.opacity(0.7)).font(.caption)
                 if viewModel.calibration.bpCalibrating {
                     HStack(spacing: 6) {
                         ProgressView().controlSize(.small).tint(.white)
                         Text("Calibrating…").foregroundStyle(.white).font(.caption)
                     }
                 } else {
-                    HStack(spacing: 8) {
-                        Button("Calibrate") { viewModel.calibration.calibrateBP() }
+                    if viewModel.calibration.blackTapArmed {
+                        Text("Tap a black area of the preview")
+                            .foregroundStyle(.white).font(.caption)
+                    } else {
+                        Button("Calibrate") { viewModel.calibration.blackTapArmed = true }
                             .buttonStyle(.borderedProminent)
-                        Button("Clear") { viewModel.calibration.clearBP() }
-                            .buttonStyle(.bordered)
                     }
-                    // Enable/disable the calibrated black point without recalibrating
-                    // (§5.2). Available only once calibrated; "Clear" discards it.
+                    HStack(spacing: 8) {
+                        if viewModel.calibration.blackBalanceCalibrated {
+                            Button("Clear balance") { viewModel.calibration.clearBlackBalance() }
+                        }
+                        if viewModel.calibration.blackLevelCalibrated {
+                            Button("Clear level") { viewModel.calibration.clearBlackLevel() }
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .font(.caption)
+                    // Enable/disable the calibrated black without recalibrating.
                     let bpEnable = viewModel.calibration.blackPointCalibrated
                     Toggle(isOn: Binding(
                         get: { viewModel.calibration.blackPointEnabled },
                         set: { viewModel.calibration.setBlackPointEnabled($0) }
                     )) {
-                        Text("Black point")
+                        Text("Black level and balance")
                             .foregroundStyle(.white).font(.caption)
                     }
                     .tint(.blue)
@@ -523,9 +537,6 @@ public struct CameraView: View {
                         .font(.system(size: 10))
                         .foregroundStyle(.orange)
                         .fixedSize(horizontal: false, vertical: true)
-                }
-                if let dbg = viewModel.calibration.lastBlackPointDebug {
-                    blackPointDebugPanel(dbg)
                 }
             }
 
@@ -568,26 +579,6 @@ public struct CameraView: View {
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
         .disabled(!enablement.isCalibrateEnabled)
         .opacity(enablement.isCalibrateEnabled ? 1.0 : 0.4)
-    }
-
-    /// Black-point diagnostics: per-channel stats. `kept 0/…` (or a low kept
-    /// fraction) with a high γ-max means the surface was too bright to black-point.
-    @ViewBuilder
-    private func blackPointDebugPanel(_ d: BlackPointDebug) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text("kept \(d.keptCount)/\(d.totalCount)")
-            Text(bpLine("R", d.r))
-            Text(bpLine("G", d.g))
-            Text(bpLine("B", d.b))
-        }
-        .font(.system(size: 10, design: .monospaced))
-        .foregroundStyle(.white.opacity(0.85))
-    }
-
-    private func bpLine(_ name: String, _ s: BlackPointChannelStats) -> String {
-        String(
-            format: "%@ off %.4f  γ[%.2f–%.2f]",
-            name, s.offsetLinear, s.minGamma, s.maxGamma)
     }
 
     private func sliderRow(

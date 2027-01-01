@@ -73,24 +73,24 @@ void main() {
       ),
     );
   });
-  test('calibrateBlack completes on success', () async {
-    when(api.calibrateBlack()).thenAnswer((_) async {});
-    await engine.calibrateBlack();
-    verify(api.calibrateBlack()).called(1);
+  test('calibrateBlackPatch passes the point and returns the result', () async {
+    final r = g.BlackCalibrationResult(
+      refusal: g.BlackCalibrationRefusal(
+        code: g.BlackRefusalCode.tooBright,
+        message: 'The patch is too bright.',
+        advice: 'Cover the light, or choose a dark spot.',
+      ),
+    );
+    when(api.calibrateBlackPatch(any, any)).thenAnswer((_) async => r);
+    expect(await engine.calibrateBlackPatch(x: 0.25, y: 0.75), r);
+    verify(api.calibrateBlackPatch(0.25, 0.75)).called(1);
   });
-  test('calibrateBlack surfaces failure as CameraException', () async {
-    when(api.calibrateBlack()).thenThrow(
-      PlatformException(
-        code: 'calibrationFailed',
-        message: 'Only 5% of the sampled patch was near-black (need ≥ 40%).',
-      ),
-    );
-    await expectLater(
-      engine.calibrateBlack(),
-      throwsA(
-        isA<CameraException>()
-            .having((e) => e.code, 'code', CameraErrorCode.calibrationFailed),
-      ),
-    );
+  test('black clears forward to the host api', () async {
+    when(api.clearBlackBalance()).thenAnswer((_) async {});
+    when(api.clearBlackLevel()).thenAnswer((_) async {});
+    await engine.clearBlackBalance();
+    await engine.clearBlackLevel();
+    verify(api.clearBlackBalance()).called(1);
+    verify(api.clearBlackLevel()).called(1);
   });
 }

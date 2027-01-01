@@ -216,6 +216,31 @@ kernel void patchStatistics(texture2d<float, access::read> inTex  [[texture(0)]]
     atomic_fetch_add_explicit(&counts[3 + 3072 + lumaBin], 1, memory_order_relaxed);
 }
 
+// blackStatistics — counts the pixels of a patch of `natural` for a black
+// calibration. `counts` holds, in the order of `BlackStatistics` in
+// BlackStatistics.swift: 256 bins of BT.601 luma of every pixel as delivered;
+// then for each luma below 74 (64 + the reach of a peak) 256 bins each of red,
+// green and blue.
+//
+// Dispatch: one thread per pixel of the patch. `counts` starts at zero.
+kernel void blackStatistics(texture2d<float, access::read> inTex  [[texture(0)]],
+                            device   atomic_uint*          counts [[buffer(0)]],
+                            constant uint2&                origin [[buffer(1)]],
+                            uint2 gid [[thread_position_in_grid]])
+{
+    float3 c = clamp(inTex.read(gid + origin).rgb, 0.0, 1.0);
+    uint luma = uint(round(dot(c, float3(0.299, 0.587, 0.114)) * 255.0f));
+    atomic_fetch_add_explicit(&counts[luma], 1, memory_order_relaxed);
+    if (luma >= 74) {
+        return;
+    }
+    uint3 bins = uint3(round(c * 255.0f));
+    uint row = 256 + luma * 768;
+    atomic_fetch_add_explicit(&counts[row + bins.r], 1, memory_order_relaxed);
+    atomic_fetch_add_explicit(&counts[row + 256 + bins.g], 1, memory_order_relaxed);
+    atomic_fetch_add_explicit(&counts[row + 512 + bins.b], 1, memory_order_relaxed);
+}
+
 // ---------------------------------------------------------------------------
 // Fused decode → grade → pack (kernel-fusion optimization)
 // ---------------------------------------------------------------------------
@@ -370,27 +395,4 @@ kernel void yuvGradedFused(
     if (kWritePacked) {
         packedTex.write(clamp(float4(grd, nat.a), 0.0, 1.0), gid);
     }
-}
-
-// Copies the centered `dst`-sized square window of `src` into `dst`, so
-// black-point calibration can read back only the sampled neighborhood (the
-// center patch plus its surrounding context) instead of the full
-// multi-megapixel frame. `dst` is square and centered on `src`'s geometric
-// center. This is a kernel *read* at an offset (not a blit), so it is safe on
-// the IOSurface-backed lane textures regardless of the offset.
-kernel void extractCenterRegion(
-    texture2d<float, access::read>  src [[texture(0)]],
-    texture2d<float, access::write> dst [[texture(1)]],
-    uint2 gid [[thread_position_in_grid]]
-) {
-    uint sw = dst.get_width();
-    uint sh = dst.get_height();
-    if (gid.x >= sw || gid.y >= sh) {
-        return;
-    }
-    int cx = int(src.get_width()) / 2;
-    int cy = int(src.get_height()) / 2;
-    int sx = clamp(cx - int(sw) / 2 + int(gid.x), 0, int(src.get_width()) - 1);
-    int sy = clamp(cy - int(sh) / 2 + int(gid.y), 0, int(src.get_height()) - 1);
-    dst.write(src.read(uint2(uint(sx), uint(sy))), gid);
 }

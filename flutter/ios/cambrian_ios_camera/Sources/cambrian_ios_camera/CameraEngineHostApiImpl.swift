@@ -301,14 +301,20 @@ extension CambrianIosCameraPlugin: CameraEngineHostApi {
         }
     }
 
-    func calibrateBlack(
-        completion: @escaping (Result<Void, any Error>) -> Void
+    func calibrateBlackPatch(
+        x: Double, y: Double,
+        completion: @escaping (Result<BlackCalibrationResult, any Error>) -> Void
     ) {
-        guardOpen(completion) { engine in
-            // Discard the per-channel diagnostics — the Dart surface only needs
-            // success/failure. Failure throws EngineError.blackPointCalibrationFailed,
-            // mapped to CameraErrorCode.calibrationFailed by `asPigeonError()`.
-            _ = try await engine.calibrateBlack()
+        guardOpenReturning(completion) { engine in
+            try await engine.calibrateBlackPatch(at: CGPoint(x: x, y: y)).toPigeon()
+        }
+    }
+
+    func calibrationValues(
+        completion: @escaping (Result<CalibrationValues?, any Error>) -> Void
+    ) {
+        guardOpenReturning(completion) { engine in
+            await engine.currentProcessingParametersSnapshot()?.toCalibrationValues()
         }
     }
 
@@ -341,6 +347,12 @@ extension CambrianIosCameraPlugin: CameraEngineHostApi {
     }
     func clearBlackPoint(completion: @escaping (Result<Void, any Error>) -> Void) {
         guardOpen(completion) { await $0.clearBlackPoint() }
+    }
+    func clearBlackBalance(completion: @escaping (Result<Void, any Error>) -> Void) {
+        guardOpen(completion) { await $0.clearBlackBalance() }
+    }
+    func clearBlackLevel(completion: @escaping (Result<Void, any Error>) -> Void) {
+        guardOpen(completion) { await $0.clearBlackLevel() }
     }
 
     // MARK: - Texture bridge (implemented in TextureBridge.swift — Task 10)

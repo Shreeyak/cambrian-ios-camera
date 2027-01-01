@@ -14,14 +14,6 @@ actor CameraEngine
 init(initialPhase: AppLifecyclePhase, clock: any CameraKitClock = SystemClock())
 ```
 
-### calibrationPatchSizePx
-
-```swift
-static var calibrationPatchSizePx: Int { get }
-```
-
-Side length (px) of the centered square patch that calibration samples from the primary frame. Black-point calibration reads back this centered patch and computes its statistics over it. Hosts draw their calibration reticle to this size — mapped through the preview's aspect-fit scale — so the on-screen rectangle marks **exactly** the sampled region, leaving no ambiguity about where pixels come from.
-
 ### consumers
 
 ```swift
@@ -62,13 +54,17 @@ nonisolated static func requestPhotosAddPermission() async -> CameraPermissionSt
 
 Triggers the system Photos add-only prompt.
 
-### calibrateBlack()
+### calibrateBlackPatch(at:)
 
 ```swift
-func calibrateBlack() async throws -> BlackPointDebug
+func calibrateBlackPatch(at samplePoint: CGPoint) async throws -> BlackCalibrationResult
 ```
 
-Calibrates the linear black point from a dark-field readback (linear-normalization-stage). Reads back the centered sampled patch of the natural (pre-grade) lane — extracted on the GPU, so calibration never touches the full-frame CPU path — derives per-channel **linear** offsets (`mean + k·σ` over the near-black pixels), writes them into `ProcessingParameters.blackPoint{R,G,B}`, and enables the black point. The shader folds the offset into the normalization affine pre-grade. On failure the existing black point is left untouched. Throws `MetalError.noFrameAvailable` when the camera delivers no new frame within 1 s or four frames, whichever is longer. Same exclusive + abort-on-lifecycle contract as `calibrateWhitePatch(at:)`. Toggle the calibrated black point on/off without recalibrating via `enableBlackPoint()` / `disableBlackPoint()`; `clearBlackPoint()` discards it.
+Calibrates the black level and the black balance from one dark patch of the image. The patch is the one of `calibrateWhitePatch(at:)`, `CalibrationSample.region(around:in:)`, read on what the camera delivers, without CameraKit's own corrections, over 1.5 s of capture at every frame rate. Every pixel counts. In each frame the tallest smoothed brightness peak (BT.601 luma) below 64 of 255 that holds at least 5% of the patch is found, and the black of each colour is the 95th percentile of the pixels within 10 of it. If every frame has such a peak, the brightest frame counts; if only some do, at least 3, the darkest of them counts, because the others show a lamp's light. On success the black is in force: it is subtracted from each channel in linear light, before the white balance and the white level. The factors of an earlier white calibration are worked out again for it, without a new measurement. The black is there whether or not white is calibrated. It takes about 2 s. A black measured with other exposure, ISO or white balance gains no longer fits; calibrate again after changing them.
+
+- Parameter samplePoint: Centre of the patch, as for `calibrateWhitePatch(at:)`.
+- Returns: The values in force, or why nothing changed, in words for the operator.
+- Throws: The errors of `calibrateWhitePatch(at:)`, under the same conditions. While it runs, the same other calls are refused.
 
 ### calibrateWhitePatch(at:)
 
@@ -112,13 +108,29 @@ func captureNaturalPictureBuffer() async throws -> PixelHandle
 
 Captures the graded natural still as an in-memory buffer, skipping disk. still-capture-return-buffer: returns the graded still as an IOSurface-backed BGRA8 `CVPixelBuffer` in the processed-lane format — the same surface a downstream consumer treats like a `currentPixelBuffer(stream:)` frame — and does NOT encode, write a file, or publish to Photos. Same crop+grade as `captureNaturalPicture` (both share `renderNaturalStill`); same `notOpen` / `bufferUnavailable` guards. The buffer is delivered as a leased ``PixelHandle`` the caller owns and MUST release. The handle retains the underlying `CVPixelBuffer`, so its pooled IOSurface is not recycled until the handle is released (the `CVPixelBufferPool` only reclaims buffers with no external references). Hold at most a small number at once (typically one) to avoid pinning the still pool.
 
+### clearBlackBalance()
+
+```swift
+func clearBlackBalance() async
+```
+
+Discards the black balance and keeps the black level: every channel then has the smallest of the three blacks subtracted. The white factors follow, as after `clearBlackPoint()`.
+
+### clearBlackLevel()
+
+```swift
+func clearBlackLevel() async
+```
+
+Discards the black level and keeps the black balance: each channel then has only what its black had above the smallest one subtracted. The white factors follow, as after `clearBlackPoint()`.
+
 ### clearBlackPoint()
 
 ```swift
 func clearBlackPoint() async
 ```
 
-Discards the black-point offsets and disables it (full reset). The demo app's "undo". Distinct from `disableBlackPoint()`, which keeps the offsets. Other processing parameters are untouched.
+Discards the black level and the black balance. The white balance stays, and its factors and the white level follow the black.
 
 ### clearWhiteBalance()
 
@@ -205,7 +217,7 @@ Returns `.bgra8Unorm`. Pass-4's tracker downsample kernel writes `float4` via `t
 func disableBlackPoint() async
 ```
 
-Disables the black point, keeping its offsets so `enableBlackPoint()` can restore them without recalibrating.
+Switches the black off and keeps it, so that `enableBlackPoint()` can restore it without recalibrating.
 
 ### disableWhiteBalance()
 
@@ -237,7 +249,7 @@ Debug: dump every `AVCaptureDevice.Format` the active device exposes. Includes F
 func enableBlackPoint() async throws
 ```
 
-Re-enables a previously-calibrated black point without recalibrating. Throws `EngineError.blackPointNotCalibrated` if the stored offsets are still identity (never calibrated, or cleared) — there is nothing to enable.
+Switches the stored black, level and balance, on again without recalibrating. Throws `EngineError.blackPointNotCalibrated` if the stored offsets are all 0 (never calibrated, or cleared) — there is nothing to enable.
 
 ### enableWhiteBalance()
 
@@ -374,7 +386,7 @@ Update the host's current lifecycle phase. Never throws; safe on every transitio
 func setProcessingParams(_ params: ProcessingParameters) async
 ```
 
-Wholesale replacement. **Pipeline order (`Shaders/ColorShaders.metal`):** 0. Normalization (linear light, pre-grade: black point / WB chroma / white point, fused affine) → 1. Brightness → 2. Contrast → 3. Saturation → 4. Gamma. The black point is part of the pre-grade normalization (linear light), derived statistically by `calibrateBlack()` from the raw natural lane. The parameters stay in effect across `setCropRegion`, `setCropEnabled` and `setResolution`.
+Wholesale replacement. **Pipeline order (`Shaders/ColorShaders.metal`):** 0. Normalization (linear light, pre-grade: black point / WB chroma / white point, fused affine) → 1. Brightness → 2. Contrast → 3. Saturation → 4. Gamma. The black point is part of the pre-grade normalization (linear light); `calibrateBlackPatch(at:)` measures it. When the black in force changes, the factors of a white calibration are worked out again for it, unless `params` also sets other white factors. The parameters stay in effect across `setCropRegion`, `setCropEnabled` and `setResolution`.
 
 ### setResolution(size:)
 
@@ -457,10 +469,10 @@ Public surface of `CameraEngine` that the Flutter iOS adapter consumes. Mirrors 
 nonisolated var consumers: ConsumerRegistry { get }
 ```
 
-### calibrateBlack()
+### calibrateBlackPatch(at:)
 
 ```swift
-func calibrateBlack() async throws -> BlackPointDebug
+func calibrateBlackPatch(at samplePoint: CGPoint) async throws -> BlackCalibrationResult
 ```
 
 ### calibrateWhitePatch(at:)
@@ -488,6 +500,18 @@ func captureNaturalPictureBuffer() async throws -> PixelHandle
 ```
 
 In-memory natural (pre-grade) still as a leased ``PixelHandle`` (no disk/Photos).
+
+### clearBlackBalance()
+
+```swift
+func clearBlackBalance() async
+```
+
+### clearBlackLevel()
+
+```swift
+func clearBlackLevel() async
+```
 
 ### clearBlackPoint()
 

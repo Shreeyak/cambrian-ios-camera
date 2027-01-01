@@ -87,7 +87,7 @@ public actor CameraEngine {
     private var currentProcessing: ProcessingParameters?
     /// In-flight calibration sentinel (Phase-2 §2b).
     ///
-    /// Non-nil while `calibrateWhitePatch(at:)` / `calibrateBlack()` is
+    /// Non-nil while `calibrateWhitePatch(at:)` / `calibrateBlackPatch(at:)` is
     /// running — `updateSettings()` (when WB fields are present) and
     /// `setResolution()` throw `.calibrationInProgress`. `close()` and the
     /// `.interrupted` `SessionState` route call `cancel()` here.
@@ -100,6 +100,16 @@ public actor CameraEngine {
     ///
     /// The factors alone do not tell: a sample with three equal channels gives exactly 1.
     private var isWhiteBalanceCalibrated = false
+    /// What the last white calibration measured, from which its factors follow when the black changes.
+    ///
+    /// It is stored with the processing parameters, and `open()` brings both back.
+    private var whitePatch: WhitePatch? {
+        didSet {
+            guard whitePatch != oldValue else { return }
+            let toSave = whitePatch
+            Task.detached { SettingsPersistence.saveWhitePatch(toSave) }
+        }
+    }
     /// The automatic white balance gains held before the first calibration.
     ///
     /// Every calibration measures from them, because hardware gains cannot be divided out of a measurement. `nil`
@@ -608,6 +618,8 @@ public actor CameraEngine {
             let effectiveWB = currentSettings?.wbMode ?? .auto
             await self.setProcessingParams(
                 Self.gateWBNormalization(persistedProcessing, wbMode: effectiveWB))
+            // After the parameters, which would otherwise count as set by the caller.
+            whitePatch = whitePatch ?? SettingsPersistence.loadWhitePatch()
         }
 
         // Mirror the resolved open-time crop (explicit rect or the on-open default)
@@ -1513,19 +1525,32 @@ public actor CameraEngine {
     ///      white point, fused affine) → 1. Brightness → 2. Contrast →
     ///      3. Saturation → 4. Gamma.
     ///
-    /// The black point is part of the pre-grade normalization (linear light),
-    /// derived statistically by `calibrateBlack()` from the raw natural lane.
+    /// The black point is part of the pre-grade normalization (linear light);
+    /// `calibrateBlackPatch(at:)` measures it. When the black in force changes, the factors of a white
+    /// calibration are worked out again for it, unless `params` also sets other white factors.
     ///
     /// The parameters stay in effect across `setCropRegion`, `setCropEnabled` and
     /// `setResolution`.
     public func setProcessingParams(_ params: ProcessingParameters) async {
+        let previous = currentProcessing ?? .identity
+        var params = params
+        if var patch = whitePatch {
+            // A white factor that the caller sets no longer follows the patch.
+            if (params.wbChromaR, params.wbChromaG, params.wbChromaB)
+                != (previous.wbChromaR, previous.wbChromaG, previous.wbChromaB)
+            {
+                patch.followsChroma = false
+            }
+            if params.whitePointLevel != previous.whitePointLevel { patch.followsLevel = false }
+            if params.effectiveBlack != previous.effectiveBlack { params = patch.applied(to: params) }
+            whitePatch = patch
+        }
         // Route through the mutex so the delivery-queue snapshot in encode() is always coherent.
         metalPipeline?.uniforms.withLock { storage in
             storage.color = ColorUniform(params)
         }
         // An app may pass back what a calibration stored, whole or with another field
         // changed, or factors that it kept from an earlier session.
-        let previous = currentProcessing ?? .identity
         isWhiteBalanceCalibrated =
             params.hasColourCastFactors
             || (isWhiteBalanceCalibrated && !previous.hasColourCastFactors)
@@ -2056,9 +2081,9 @@ public actor CameraEngine {
                 try Task.checkCancellation()
                 earlier = before
                 let start = automaticWhiteBalanceGains ?? before.gains
-                let found = try await measureWhite(
+                let (found, patch) = try await measureWhite(
                     around: samplePoint, of: pipeline, from: start, maxGain: maxGain)
-                try await keepWhite(found)
+                try await keepWhite(found, of: patch)
                 automaticWhiteBalanceGains = start
                 return .calibrated(found)
             } catch {
@@ -2088,7 +2113,7 @@ public actor CameraEngine {
     /// Nothing else changes. When it throws, the caller brings the earlier white balance back.
     private func measureWhite(
         around samplePoint: CGPoint, of pipeline: MetalPipeline, from start: WhiteBalanceGains, maxGain: Float
-    ) async throws -> WhiteCalibration {
+    ) async throws -> (WhiteCalibration, WhitePatch) {
         let region = CalibrationSample.region(around: samplePoint, in: pipeline.outputSize)
         var search = WhiteBalanceSearch(maxGain: maxGain)
         let first = try await readPatch(region, at: start, of: pipeline)
@@ -2108,10 +2133,7 @@ public actor CameraEngine {
         // The shader subtracts the black point, then removes the colour cast, then applies the level.
         // The frames are counted with the factors of the reading, and the peak is moved to the final ones.
         var correction = currentProcessing ?? .identity
-        let black =
-            correction.blackPointEnabled
-            ? RgbSample(r: correction.blackPointR, g: correction.blackPointG, b: correction.blackPointB)
-            : RgbSample(r: 0, g: 0, b: 0)
+        let black = correction.effectiveBlack
         let provisional = WhiteBalanceSearch.chroma(for: best.spot, above: black)
         correction.wbChromaR = provisional.r
         correction.wbChromaG = provisional.g
@@ -2142,12 +2164,13 @@ public actor CameraEngine {
                 + "gains=(\(best.gains.red), \(best.gains.green), \(best.gains.blue)) changes=\(search.changes) "
                 + "chroma=(\(chroma.r), \(chroma.g), \(chroma.b)) peak=\(peak) level=\(level) "
                 + "windowFrames=\(samples.frames) lit=\(samples.litFrames) dropped=\(samples.droppedShare)")
-        return WhiteCalibration(
+        let calibration = WhiteCalibration(
             gains: best.gains, chroma: chroma, level: level, spot: window.spot, peak: peak,
             gainChanges: search.changes,
             sample: CalibrationSample(
                 region: region, imageSize: pipeline.outputSize,
                 firstTimestampNs: first.firstNs, lastTimestampNs: samples.lastNs))
+        return (calibration, WhitePatch(spot: window.spot, peak: peak, black: black, chroma: chroma))
     }
 
     /// Locks `gains`, and returns a frame after the ones that the camera can blend with older gains.
@@ -2187,7 +2210,7 @@ public actor CameraEngine {
     }
 
     /// Locks the gains of `calibration`, and puts its colour-cast correction and white level in force.
-    private func keepWhite(_ calibration: WhiteCalibration) async throws {
+    private func keepWhite(_ calibration: WhiteCalibration, of patch: WhitePatch) async throws {
         try Task.checkCancellation()
         var manual = CameraSettings()
         manual.setWhiteBalance(calibration.gains)
@@ -2200,7 +2223,9 @@ public actor CameraEngine {
         processing.wbChromaEnabled = true
         processing.whitePointLevel = calibration.level
         processing.whitePointEnabled = true
-        await setProcessingParams(processing)
+        // The app can have changed the black while the patch was measured.
+        await setProcessingParams(patch.applied(to: processing))
+        whitePatch = patch
         isWhiteBalanceCalibrated = true
     }
 
@@ -2271,9 +2296,11 @@ public actor CameraEngine {
         let processing = currentProcessing ?? .identity
         let isCalibrated = isWhiteBalanceCalibrated
         let automatic = automaticWhiteBalanceGains
+        let patch = whitePatch
         guard isWhiteBalanceLocked else {
             return WhiteBalanceSnapshot(
-                gains: nil, processing: processing, isCalibrated: isCalibrated, automaticGains: automatic)
+                gains: nil, processing: processing, isCalibrated: isCalibrated, automaticGains: automatic,
+                whitePatch: patch)
         }
         // `.locked` freezes the gains that automatic white balance had reached, and only
         // the device knows those.
@@ -2282,13 +2309,13 @@ public actor CameraEngine {
         else {
             return WhiteBalanceSnapshot(
                 gains: await device.currentDeviceWBGains, processing: processing, isCalibrated: isCalibrated,
-                automaticGains: automatic)
+                automaticGains: automatic, whitePatch: patch)
         }
         let maxGain = await device.maxWhiteBalanceGain
         func supported(_ gain: Double) -> Float { min(maxGain, max(1, Float(gain))) }
         return WhiteBalanceSnapshot(
             gains: WhiteBalanceGains(red: supported(red), green: supported(green), blue: supported(blue)),
-            processing: processing, isCalibrated: isCalibrated, automaticGains: automatic)
+            processing: processing, isCalibrated: isCalibrated, automaticGains: automatic, whitePatch: patch)
     }
 
     /// Brings back a white balance read with `whiteBalanceSnapshot()`: the hardware's mode and
@@ -2327,79 +2354,105 @@ public actor CameraEngine {
 
     /// The software half of a white balance: the colour-cast correction and the white point.
     private func applyWhiteBalanceProcessing(_ state: WhiteBalanceSnapshot) async {
-        await setProcessingParams(state.applied(to: currentProcessing ?? .identity))
+        var next = state.applied(to: currentProcessing ?? .identity)
+        // The black can have changed since the snapshot was read.
+        if let patch = state.whitePatch { next = patch.applied(to: next) }
+        await setProcessingParams(next)
+        whitePatch = state.whitePatch
         isWhiteBalanceCalibrated = state.isCalibrated
         automaticWhiteBalanceGains = state.automaticGains
     }
 
-    /// Calibrates the linear black point from a dark-field readback (linear-normalization-stage).
+    /// Calibrates the black level and the black balance from one dark patch of the image.
     ///
-    /// Reads back the centered sampled patch of the natural (pre-grade) lane —
-    /// extracted on the GPU, so calibration never touches the full-frame CPU path —
-    /// derives per-channel **linear** offsets (`mean + k·σ` over the near-black
-    /// pixels), writes them into `ProcessingParameters.blackPoint{R,G,B}`, and
-    /// enables the black point. The shader folds the offset into the normalization
-    /// affine pre-grade.
+    /// The patch is the one of `calibrateWhitePatch(at:)`,
+    /// `CalibrationSample.region(around:in:)`, read on what the camera delivers, without
+    /// CameraKit's own corrections, over 1.5 s of capture at every frame rate. Every pixel counts.
     ///
-    /// Fails (throwing `EngineError.blackPointCalibrationFailed`) when too little of
-    /// the patch is near-black — `keptFraction < Constants.blackPointMinKeptFraction`
-    /// — so a sliver of dark pixels on an otherwise bright surface can't drive the
-    /// black point. On failure the existing black point is left untouched.
-    /// Throws `MetalError.noFrameAvailable` when the camera delivers no new frame within 1 s
-    /// or four frames, whichever is longer.
-    /// Same exclusive + abort-on-lifecycle contract as `calibrateWhitePatch(at:)`.
+    /// In each frame the tallest smoothed brightness peak (BT.601 luma) below 64 of 255 that holds
+    /// at least 5% of the patch is found, and the black of each colour is the 95th percentile of the
+    /// pixels within 10 of it. If every frame has such a peak, the brightest frame counts; if only
+    /// some do, at least 3, the darkest of them counts, because the others show a lamp's light.
     ///
-    /// Toggle the calibrated black point on/off without recalibrating via
-    /// `enableBlackPoint()` / `disableBlackPoint()`; `clearBlackPoint()` discards it.
-    public func calibrateBlack() async throws -> BlackPointDebug {
+    /// On success the black is in force: it is subtracted from each channel in linear light, before
+    /// the white balance and the white level. The factors of an earlier white calibration are
+    /// worked out again for it, without a new measurement. The black is there whether or not white
+    /// is calibrated. It takes about 2 s.
+    ///
+    /// A black measured with other exposure, ISO or white balance gains no longer fits; calibrate
+    /// again after changing them.
+    ///
+    /// - Parameter samplePoint: Centre of the patch, as for `calibrateWhitePatch(at:)`.
+    /// - Returns: The values in force, or why nothing changed, in words for the operator.
+    /// - Throws: The errors of `calibrateWhitePatch(at:)`, under the same conditions. While it
+    ///   runs, the same other calls are refused.
+    public func calibrateBlackPatch(at samplePoint: CGPoint) async throws -> BlackCalibrationResult {
+        guard samplePoint.x.isFinite, samplePoint.y.isFinite else {
+            throw EngineError.settingsConflict(reason: "the sample point is not finite")
+        }
         if isWhiteBalanceBusy { throw EngineError.calibrationInProgress }
-        let task = Task<BlackPointDebug, Error> { [self] in
+        guard metalPipeline != nil else { throw EngineError.notOpen }
+        let task = Task<BlackCalibrationResult, Error> { [self] in
             guard let pipeline = metalPipeline else { throw EngineError.notOpen }
-            // opt C: arm the natural tap for the readback, then await a fresh natural.
             pipeline.naturalTapArmed.store(true, ordering: .releasing)
             defer { pipeline.naturalTapArmed.store(false, ordering: .releasing) }
-            _ = try await nextNaturalTap(of: pipeline)
-            // Read back only the centered sampled patch (not the full frame) — the
-            // GPU extracts it, so calibration never touches the multi-megapixel CPU
-            // path.
-            let rb = try await pipeline.readbackNaturalCenterRegion(
-                side: Constants.centerPatchSizePx)
-            try Task.checkCancellation()
-            let debug = CalibrationCompute.blackPointDebug(
-                pixels: rb.pixels, width: rb.width, height: rb.height,
-                patch: Constants.centerPatchSizePx)
-            let keptFraction =
-                debug.totalCount > 0 ? Double(debug.keptCount) / Double(debug.totalCount) : 0
-            CameraKitLog.notice(
-                .engine,
-                "[blackpoint] kept \(debug.keptCount)/\(debug.totalCount) "
-                    + "(\(Int((keptFraction * 100).rounded()))%) "
-                    + "offsets r=\(debug.r.offsetLinear) g=\(debug.g.offsetLinear) "
-                    + "b=\(debug.b.offsetLinear) maxγ r=\(debug.r.maxGamma) "
-                    + "g=\(debug.g.maxGamma) b=\(debug.b.maxGamma) region \(rb.width)x\(rb.height)")
-            // Require most of the patch to be near-black; otherwise a stray sliver
-            // of dark pixels on a bright surface would set a bogus black point.
-            // Below the floor ⇒ fail with an operator-facing reason; leave any
-            // existing black point untouched.
-            guard keptFraction >= Constants.blackPointMinKeptFraction else {
-                throw EngineError.blackPointCalibrationFailed(
-                    reason:
-                        "Only \(Int((keptFraction * 100).rounded()))% of the sampled patch "
-                        + "was near-black (need ≥ "
-                        + "\(Int(Constants.blackPointMinKeptFraction * 100))%). Point the "
-                        + "camera at a uniformly dark field and try again.")
+            do {
+                return .calibrated(try await measureBlack(around: samplePoint, of: pipeline))
+            } catch let refusal as BlackCalibrationRefusal {
+                CameraKitLog.notice(.engine, "[black] refused: \(refusal.code.rawValue)")
+                return .refused(refusal)
+            } catch MetalError.noFrameAvailable {
+                return .refused(BlackCalibrationRefusal(code: .noNewPicture))
             }
-            var next = currentProcessing ?? .identity
-            next.blackPointR = debug.r.offsetLinear
-            next.blackPointG = debug.g.offsetLinear
-            next.blackPointB = debug.b.offsetLinear
-            next.blackPointEnabled = true
-            await setProcessingParams(next)
-            return debug
         }
         calibrationTask = task
         defer { calibrationTask = nil }
-        return try await task.value
+        return try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
+    /// Measures the black of one patch, and puts it in force.
+    ///
+    /// When it throws, nothing has changed.
+    private func measureBlack(
+        around samplePoint: CGPoint, of pipeline: MetalPipeline
+    ) async throws -> BlackCalibration {
+        let region = CalibrationSample.region(around: samplePoint, in: pipeline.outputSize)
+        var tap = try await nextNaturalTap(of: pipeline)
+        let firstNs = tap.timestampNs
+        var search = BlackSearch()
+        while true {
+            try Task.checkCancellation()
+            search.take(try await pipeline.blackStatistics(region, of: tap).darkPeak)
+            if tap.timestampNs - firstNs >= PatchSamples.windowNs { break }
+            tap = try await naturalTap(from: tap.timestampNs + 1, of: pipeline)
+        }
+        let found = try search.result()
+        try Task.checkCancellation()
+        let black = RgbSample(
+            r: Double(found.red) / 255, g: Double(found.green) / 255, b: Double(found.blue) / 255)
+        var next = currentProcessing ?? .identity
+        next.blackPointR = CalibrationCompute.srgbToLinear(black.r)
+        next.blackPointG = CalibrationCompute.srgbToLinear(black.g)
+        next.blackPointB = CalibrationCompute.srgbToLinear(black.b)
+        next.blackPointEnabled = true
+        await setProcessingParams(next)
+        let kept = currentProcessing ?? next
+        CameraKitLog.notice(
+            .engine,
+            "[black] calibrated region=(\(region.x), \(region.y), \(region.width), \(region.height)) "
+                + "black=(\(found.red), \(found.green), \(found.blue)) peak=\(found.value) "
+                + "chroma=(\(kept.wbChromaR), \(kept.wbChromaG), \(kept.wbChromaB)) level=\(kept.whitePointLevel)")
+        return BlackCalibration(
+            black: black, peak: Double(found.value) / 255,
+            whiteChroma: RgbSample(r: kept.wbChromaR, g: kept.wbChromaG, b: kept.wbChromaB),
+            whiteLevel: kept.whitePointLevel,
+            sample: CalibrationSample(
+                region: region, imageSize: pipeline.outputSize,
+                firstTimestampNs: firstNs, lastTimestampNs: tap.timestampNs))
     }
 
     // MARK: - Normalization toggles (independent enable/disable, no resampling)
@@ -2483,6 +2536,7 @@ public actor CameraEngine {
         next.wbChromaB = 1.0
         next.wbChromaEnabled = false
         await setProcessingParams(next)
+        whitePatch?.followsChroma = false
         isWhiteBalanceCalibrated = false
         automaticWhiteBalanceGains = nil
     }
@@ -2498,12 +2552,13 @@ public actor CameraEngine {
         next.whitePointLevel = 1.0
         next.whitePointEnabled = false
         await setProcessingParams(next)
+        whitePatch?.followsLevel = false
     }
 
-    /// Re-enables a previously-calibrated black point without recalibrating.
+    /// Switches the stored black, level and balance, on again without recalibrating.
     ///
-    /// Throws `EngineError.blackPointNotCalibrated` if the stored offsets are still
-    /// identity (never calibrated, or cleared) — there is nothing to enable.
+    /// Throws `EngineError.blackPointNotCalibrated` if the stored offsets are all 0
+    /// (never calibrated, or cleared) — there is nothing to enable.
     public func enableBlackPoint() async throws {
         guard let p = currentProcessing,
             p.blackPointR != 0 || p.blackPointG != 0 || p.blackPointB != 0
@@ -2515,36 +2570,50 @@ public actor CameraEngine {
         await setProcessingParams(next)
     }
 
-    /// Disables the black point, keeping its offsets so `enableBlackPoint()` can
-    /// restore them without recalibrating.
+    /// Switches the black off and keeps it, so that `enableBlackPoint()` can
+    /// restore it without recalibrating.
     public func disableBlackPoint() async {
         var next = currentProcessing ?? .identity
         next.blackPointEnabled = false
         await setProcessingParams(next)
     }
 
-    /// Discards the black-point offsets and disables it (full reset).
+    /// Discards the black level and the black balance.
     ///
-    /// The demo app's "undo". Distinct from `disableBlackPoint()`, which keeps the
-    /// offsets. Other processing parameters are untouched.
+    /// The white balance stays, and its factors and the white level follow the black.
     public func clearBlackPoint() async {
-        var next = currentProcessing ?? .identity
-        next.blackPointR = 0
-        next.blackPointG = 0
-        next.blackPointB = 0
-        next.blackPointEnabled = false
-        await setProcessingParams(next)
+        await keepBlack(0, 0, 0)
     }
 
-    /// Side length (px) of the centered square patch that calibration samples from
-    /// the primary frame.
+    /// Discards the black balance and keeps the black level: every channel then has the smallest
+    /// of the three blacks subtracted.
     ///
-    /// Black-point calibration reads back this centered patch and computes its
-    /// statistics over it. Hosts draw their calibration reticle to this size —
-    /// mapped through the preview's aspect-fit scale — so the on-screen rectangle
-    /// marks **exactly** the sampled region, leaving no ambiguity about where
-    /// pixels come from.
-    public static var calibrationPatchSizePx: Int { Constants.centerPatchSizePx }
+    /// The white factors follow, as after `clearBlackPoint()`.
+    public func clearBlackBalance() async {
+        let level = (currentProcessing ?? .identity).blackLevel
+        await keepBlack(level, level, level)
+    }
+
+    /// Discards the black level and keeps the black balance: each channel then has only what its
+    /// black had above the smallest one subtracted.
+    ///
+    /// The white factors follow, as after `clearBlackPoint()`.
+    public func clearBlackLevel() async {
+        let balance = (currentProcessing ?? .identity).blackBalance
+        await keepBlack(balance.r, balance.g, balance.b)
+    }
+
+    /// Stores a black, as light.
+    ///
+    /// A black of zero in every channel is switched off.
+    private func keepBlack(_ red: Double, _ green: Double, _ blue: Double) async {
+        var next = currentProcessing ?? .identity
+        next.blackPointR = red
+        next.blackPointG = green
+        next.blackPointB = blue
+        if red == 0 && green == 0 && blue == 0 { next.blackPointEnabled = false }
+        await setProcessingParams(next)
+    }
 
     /// Stage 04: returns the persisted ProcessingParameters without requiring
     /// an active session. Implementation per architecture/07-settings.md

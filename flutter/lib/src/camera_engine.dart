@@ -267,14 +267,20 @@ class CameraEngine {
   }) =>
       _guard(() => _api.calibrateWhitePatch(x, y));
 
-  /// Calibrate the linear black point from a dark field.
-  ///
-  /// Point the camera at a uniformly dark/black field, then call this. Completes
-  /// with no value on success. Throws a [CameraException] with
-  /// [CameraErrorCode.calibrationFailed] (the message explains why — e.g. the
-  /// field wasn't dark enough) when a valid black point can't be derived.
-  /// Replaces the removed `calibrateBlackBalance`.
-  Future<void> calibrateBlack() => _guard(_api.calibrateBlack);
+  /// Calibrate black level and black balance from the patch centred on
+  /// ([x], [y]), fractions of the delivered frame, on a spot that should be
+  /// black. A refusal is a result, not an error, and changes nothing.
+  Future<g.BlackCalibrationResult> calibrateBlackPatch({
+    required double x,
+    required double y,
+  }) =>
+      _guard(() => _api.calibrateBlackPatch(x, y));
+
+  /// The stored black values and white factors, or `null` before there are any
+  /// processing parameters. A black calibration or a clear changes the white
+  /// factors too.
+  Future<g.CalibrationValues?> calibrationValues() =>
+      _guard(_api.calibrationValues);
 
   // Calibration toggles — flip the stored coefficients without resampling.
   // `enable*` throw a [CameraException] ([CameraErrorCode.invalidState]) when the
@@ -305,8 +311,14 @@ class CameraEngine {
   /// Disable the black point (keeps the stored offsets).
   Future<void> disableBlackPoint() => _guard(_api.disableBlackPoint);
 
-  /// Discard the stored black point (a re-calibrate is then required).
+  /// Discard the black level and the black balance.
   Future<void> clearBlackPoint() => _guard(_api.clearBlackPoint);
+
+  /// Discard the black balance; the black level stays.
+  Future<void> clearBlackBalance() => _guard(_api.clearBlackBalance);
+
+  /// Discard the black level; the black balance stays.
+  Future<void> clearBlackLevel() => _guard(_api.clearBlackLevel);
 
   // MARK: - Texture bridge
 

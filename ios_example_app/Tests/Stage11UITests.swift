@@ -205,32 +205,26 @@ actor CalibrationEngineStub: CalibrationEngineProtocol {
                     imageSize: Size(width: 100, height: 100), firstTimestampNs: 0, lastTimestampNs: 0)))
     }
 
-    func calibrateBlack() async throws -> BlackPointDebug {
+    func calibrateBlackPatch(at samplePoint: CGPoint) async throws -> BlackCalibrationResult {
         calibrateBPCount += 1
-        // Mimic the engine: write a linear black point + enable it.
-        let r = CalibrationCompute.srgbToLinear(canonicalSample.r)
-        let g = CalibrationCompute.srgbToLinear(canonicalSample.g)
-        let b = CalibrationCompute.srgbToLinear(canonicalSample.b)
-        var snap = processingSnapshot ?? .identity
-        snap.blackPointR = r
-        snap.blackPointG = g
-        snap.blackPointB = b
-        snap.blackPointEnabled = true
-        processingSnapshot = snap
-        func st(_ off: Double, _ mg: Double) -> BlackPointChannelStats {
-            BlackPointChannelStats(offsetLinear: off, meanGamma: mg, minGamma: mg, maxGamma: mg)
-        }
-        return BlackPointDebug(
-            keptCount: 1, totalCount: 1,
-            r: st(r, canonicalSample.r), g: st(g, canonicalSample.g), b: st(b, canonicalSample.b))
+        return .refused(BlackCalibrationRefusal(code: .noNewPicture))
     }
 
-    func clearBlackPoint() async {
+    func clearBlackBalance() async {
         var snap = processingSnapshot ?? .identity
-        snap.blackPointR = 0
-        snap.blackPointG = 0
-        snap.blackPointB = 0
-        snap.blackPointEnabled = false
+        let level = snap.blackLevel
+        snap.blackPointR = level
+        snap.blackPointG = level
+        snap.blackPointB = level
+        processingSnapshot = snap
+    }
+
+    func clearBlackLevel() async {
+        var snap = processingSnapshot ?? .identity
+        let balance = snap.blackBalance
+        snap.blackPointR = balance.r
+        snap.blackPointG = balance.g
+        snap.blackPointB = balance.b
         processingSnapshot = snap
     }
 

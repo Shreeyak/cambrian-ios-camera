@@ -84,6 +84,24 @@ class _CameraScreenState extends State<CameraScreen> {
         .showSnackBar(SnackBar(content: Text(message)));
   }
 
+  /// Calibrates black from the patch around a long press.
+  Future<void> _calibrateBlack(Offset press, Size area) async {
+    String message;
+    try {
+      final result = await _engine.calibrateBlackPatch(
+          x: press.dx / area.width, y: press.dy / area.height);
+      final refusal = result.refusal;
+      message = refusal == null
+          ? 'Black calibrated.'
+          : '${refusal.message} ${refusal.advice}';
+    } on CameraException catch (e) {
+      message = 'Black calibration failed: ${e.message}';
+    }
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
+  }
+
   Future<void> _capture() async {
     try {
       final path =
@@ -142,6 +160,8 @@ class _CameraScreenState extends State<CameraScreen> {
                     builder: (area) => GestureDetector(
                       onTapUp: (tap) =>
                           _calibrateWhite(tap.localPosition, area.size!),
+                      onLongPressStart: (press) =>
+                          _calibrateBlack(press.localPosition, area.size!),
                       child: PreviewWidget(engine: _engine),
                     ),
                   ),

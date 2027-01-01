@@ -17,18 +17,16 @@ private let wbCompletedDisplayMs: Int = 1500
 ///
 /// **Phase-2 §2b shrink** — the VM no longer drives the multi-step calibration
 /// algorithm itself; it just calls the engine's high-level
-/// `calibrateWhitePatch(at:)` / `calibrateBlack()` and writes WB-mode
-/// deltas via `updateSettings`. After black-point calibration the VM resyncs its
+/// `calibrateWhitePatch(at:)` / `calibrateBlackPatch(at:)` and writes WB-mode
+/// deltas via `updateSettings`. After black calibration the VM resyncs its
 /// processing-params mirror via `currentProcessingParametersSnapshot()`.
 protocol CalibrationEngineProtocol: Sendable {
     /// White balance and white level from one patch; a refusal changes nothing.
     func calibrateWhitePatch(at samplePoint: CGPoint) async throws -> WhiteCalibrationResult
-    /// linear-normalization-stage: the linear, pre-grade black point. Returns
-    /// per-channel diagnostics for the demo app to display; throws
-    /// `EngineError.blackPointCalibrationFailed` when the field isn't dark enough.
-    func calibrateBlack() async throws -> BlackPointDebug
-    /// Clears the applied black point (demo "undo").
-    func clearBlackPoint() async
+    /// Black level and black balance from one patch; a refusal changes nothing.
+    func calibrateBlackPatch(at samplePoint: CGPoint) async throws -> BlackCalibrationResult
+    func clearBlackBalance() async
+    func clearBlackLevel() async
     /// linear-normalization-stage §5.2 — independent enable/disable of each
     /// software normalization setting on the stored coefficients (no resampling).
     /// `enable*` throws `EngineError.{whiteBalance,blackPoint}NotCalibrated` if the
@@ -60,7 +58,7 @@ public enum WBCalibrationStatus: Sendable, Equatable {
 /// White-balance + black-point calibrate / reset / lock actions.
 ///
 /// **Phase-2 §2b move-down:** the engine owns the calibration algorithms
-/// (`CameraEngine.calibrateWhitePatch(at:)` / `calibrateBlack()`).
+/// (`CameraEngine.calibrateWhitePatch(at:)` / `calibrateBlackPatch(at:)`).
 /// This VM is a thin caller — it triggers the engine method, surfaces
 /// in-progress / completed UI feedback, and resyncs the `ProcessingViewModel`
 /// mirror after a calibration completes (via
@@ -70,8 +68,8 @@ public enum WBCalibrationStatus: Sendable, Equatable {
 ///   1. `calibrateWB()`     — invoke `engine.calibrateWhitePatch(at:)`; status feedback
 ///   2. `resetToAutoWB()`   — return to AVFoundation continuous AWB
 ///   3. `lockCurrentWB()`   — freeze whatever AVF currently has (`.locked` mode)
-///   4. `calibrateBP()`     — invoke `engine.calibrateBlack()`; refresh VM mirror
-///   5. `clearBP()`         — clear the applied black point
+///   4. `calibrateBP(at:)`  — invoke `engine.calibrateBlackPatch(at:)`; refresh VM mirror
+///   5. `clearBlackBalance()`, `clearBlackLevel()` — clear one half of the black
 ///
 /// Holds a reference to `ProcessingViewModel` so the calibration mirror sync
 /// writes into the same `currentProcessing` source the sliders read from
@@ -93,20 +91,23 @@ final class CalibrationViewModel {
     /// after `wbCompletedDisplayMs`.
     var wbCalibrationStatus: WBCalibrationStatus = .idle
 
-    /// True while `calibrateBP()` is running — drives the Black Point button's
-    /// in-progress indicator. The black-point calibration reads back the full
-    /// frame + computes CPU stats, so it takes up to ~1 s (Debug); without this
-    /// the button looks unresponsive.
+    /// True while a black calibration is running.
     var bpCalibrating: Bool = false
 
-    /// Diagnostics from the most recent black-point calibration (sampled patch +
-    /// per-channel stats) — surfaced in a debug panel so the operator can see what
-    /// was measured (e.g. `keptCount == 0` ⇒ surface too bright). `nil` until first run.
-    var lastBlackPointDebug: BlackPointDebug?
+    /// Whether the next tap on the preview calibrates black rather than white.
+    var blackTapArmed: Bool = false
 
-    /// Operator-facing reason the most recent black-point calibration failed
-    /// (e.g. the field wasn't dark enough), or `nil` on success / not-yet-run.
+    /// The tapped point of the last black calibration, as fractions of the frame.
+    var blackPatchPoint: CGPoint?
+
+    /// Why the most recent black calibration changed nothing, or `nil`.
     var blackPointError: String?
+
+    /// Whether a black level is stored.
+    var blackLevelCalibrated: Bool = false
+
+    /// Whether a black balance is stored.
+    var blackBalanceCalibrated: Bool = false
 
     /// Whether the white level is applied (mirrors the engine).
     var whitePointEnabled: Bool = false
@@ -134,7 +135,7 @@ final class CalibrationViewModel {
     var wbCalibrated: Bool = false
 
     /// Whether the black point has been calibrated (offsets non-zero) — distinct from
-    /// *enabled*. Gates the black-point toggle; `false` after `clearBP`.
+    /// *enabled*. Gates the black toggle; `false` once both are cleared.
     var blackPointCalibrated: Bool = false
 
     private let engine: any CalibrationEngineProtocol
@@ -159,6 +160,8 @@ final class CalibrationViewModel {
         self.whiteLevelCalibrated = snap.whitePointLevel != 1.0
         self.blackPointCalibrated =
             snap.blackPointR != 0 || snap.blackPointG != 0 || snap.blackPointB != 0
+        self.blackLevelCalibrated = snap.blackLevel != 0
+        self.blackBalanceCalibrated = snap.blackBalance != RgbSample(r: 0, g: 0, b: 0)
         self.processingVM.refreshFromEngineSnapshot(snap)
     }
 
@@ -288,27 +291,45 @@ final class CalibrationViewModel {
         }
     }
 
-    /// Triggers black-point calibration via the engine's `calibrateBlack()`.
+    /// Calibrates black from the patch around a tapped point, as fractions of the frame.
     ///
-    /// linear-normalization-stage: the linear, pre-grade black point. Point the
-    /// camera at a dark field, then tap — the engine reads back the frame, derives
-    /// `mean + k·σ` per channel in linear light, applies + enables the black point.
-    /// Resyncs the `ProcessingViewModel` mirror. On failure (field not dark enough)
-    /// the operator-facing reason is published to `blackPointError` for display.
-    func calibrateBP() {
+    /// A refusal's reason is published to `blackPointError`.
+    func calibrateBP(at point: CGPoint) {
         let engine = self.engine
+        blackPatchPoint = point
+        blackTapArmed = false
         Task { @MainActor in
             self.bpCalibrating = true
             self.blackPointError = nil
             defer { self.bpCalibrating = false }
             do {
-                self.lastBlackPointDebug = try await engine.calibrateBlack()
+                if case .refused(let refusal) = try await engine.calibrateBlackPatch(at: point) {
+                    self.blackPointError = refusal.errorDescription
+                    return
+                }
                 await self.syncCalibrationState()
-            } catch let EngineError.blackPointCalibrationFailed(reason) {
-                self.blackPointError = reason
             } catch {
-                self.blackPointError = "Black-point calibration failed: \(error)"
+                CameraKitLog.error(.engine, "[bp] calibrateBP threw: \(error)")
+                self.blackPointError = "Black calibration failed: \(error)"
             }
+        }
+    }
+
+    /// Discards the black balance; the black level stays.
+    func clearBlackBalance() {
+        let engine = self.engine
+        Task { @MainActor in
+            await engine.clearBlackBalance()
+            await self.syncCalibrationState()
+        }
+    }
+
+    /// Discards the black level; the black balance stays.
+    func clearBlackLevel() {
+        let engine = self.engine
+        Task { @MainActor in
+            await engine.clearBlackLevel()
+            await self.syncCalibrationState()
         }
     }
 
@@ -331,14 +352,4 @@ final class CalibrationViewModel {
         }
     }
 
-    /// Clears the applied black point ("undo") — discards the offsets and refreshes.
-    func clearBP() {
-        let engine = self.engine
-        Task { @MainActor in
-            await engine.clearBlackPoint()
-            self.lastBlackPointDebug = nil
-            self.blackPointError = nil
-            await self.syncCalibrationState()
-        }
-    }
 }

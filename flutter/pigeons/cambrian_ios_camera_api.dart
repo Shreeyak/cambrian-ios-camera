@@ -74,7 +74,6 @@ enum CameraErrorCode {
   invalidState,
   hardwareError,
   notOpen, // Adapter-injected — represents EngineError.notOpen, not an ErrorCode.
-  calibrationFailed, // Adapter-injected — a calibrate*() couldn't complete (e.g. black point: field not dark enough).
 }
 
 // ─── VALUE TYPES ────────────────────────────────────────────────────────────
@@ -329,6 +328,63 @@ class WhiteCalibrationResult {
   WhiteCalibrationRefusal? refusal;
 }
 
+enum BlackRefusalCode {
+  tooBright,
+  coloured,
+  noNewPicture,
+}
+
+/// The black that one patch gave, in camera values from 0 to 1, the white
+/// factors worked out again for it, and where the patch was, in output pixels.
+class BlackCalibration {
+  BlackCalibration({
+    required this.black,
+    required this.peak,
+    required this.whiteChroma,
+    required this.whiteLevel,
+    required this.patch,
+  });
+  RgbSample black;
+  double peak;
+  RgbSample whiteChroma;
+  double whiteLevel;
+  PRect patch;
+}
+
+/// Why a black calibration changed nothing, in words for the operator.
+class BlackCalibrationRefusal {
+  BlackCalibrationRefusal({
+    required this.code,
+    required this.message,
+    required this.advice,
+  });
+  BlackRefusalCode code;
+  String message;
+  String advice;
+}
+
+/// Exactly one of the two is set.
+class BlackCalibrationResult {
+  BlackCalibrationResult({this.calibration, this.refusal});
+  BlackCalibration? calibration;
+  BlackCalibrationRefusal? refusal;
+}
+
+/// The calibration values that are stored now. The black values are in linear
+/// light, and 0 means none; a white factor of 1 means none.
+class CalibrationValues {
+  CalibrationValues({
+    required this.blackLevel,
+    required this.blackBalance,
+    required this.whiteChroma,
+    required this.whiteLevel,
+  });
+  double blackLevel;
+  RgbSample blackBalance;
+  RgbSample whiteChroma;
+  double whiteLevel;
+}
+
 class CameraError {
   CameraError({required this.code, required this.message, required this.isFatal});
   CameraErrorCode code;
@@ -389,11 +445,12 @@ abstract class CameraEngineHostApi {
   @async
   WhiteCalibrationResult calibrateWhitePatch(double x, double y);
 
-  /// Calibrate the linear black point from a dark field. Returns nothing on
-  /// success; throws (CameraErrorCode.calibrationFailed) when the field isn't
-  /// dark enough. Replaces the removed calibrateBlackBalance.
+  // calibrateBlackPatch measures black level and black balance from the same
+  // kind of patch, on a spot that should be black.
   @async
-  void calibrateBlack();
+  BlackCalibrationResult calibrateBlackPatch(double x, double y);
+  @async
+  CalibrationValues? calibrationValues();
 
   // Calibration toggles — flip the stored coefficients on/off without resampling.
   // enable* throw CameraErrorCode.invalidState when the matching calibration has
@@ -417,6 +474,10 @@ abstract class CameraEngineHostApi {
   void disableBlackPoint();
   @async
   void clearBlackPoint();
+  @async
+  void clearBlackBalance();
+  @async
+  void clearBlackLevel();
 
   // Texture bridge
   @async
