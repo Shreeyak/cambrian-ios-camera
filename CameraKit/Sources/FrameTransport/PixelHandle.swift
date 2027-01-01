@@ -1,4 +1,6 @@
+#if canImport(CoreVideo)
 import CoreVideo
+#endif
 
 /// The single pixel currency on both sides of the transport.
 ///
@@ -49,6 +51,7 @@ public final class PixelHandle: @unchecked Sendable {
         self.onRelease = release
     }
 
+    #if canImport(CoreVideo)
     /// Locks a `CVPixelBuffer`, retains it for the handle's lifetime, and
     /// releases the lock on `deinit`.
     ///
@@ -80,6 +83,7 @@ public final class PixelHandle: @unchecked Sendable {
             release: { CVPixelBufferUnlockBaseAddress(pixelBuffer, lockFlags) }
         )
     }
+    #endif
 
     deinit { onRelease?() }
 }
