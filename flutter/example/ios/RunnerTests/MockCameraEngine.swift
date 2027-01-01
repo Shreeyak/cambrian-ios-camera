@@ -91,9 +91,8 @@ actor MockCameraEngine: CameraEngineProtocol {
     func calibrateWhitePatch(at samplePoint: CGPoint) async throws -> WhiteCalibrationResult {
         .refused(WhiteCalibrationRefusal(code: .noNewPicture))
     }
-    func calibrateBlack() async throws -> BlackPointDebug {
-        let s = BlackPointChannelStats(offsetLinear: 0, meanGamma: 0, minGamma: 0, maxGamma: 0)
-        return BlackPointDebug(keptCount: 1, totalCount: 1, r: s, g: s, b: s)
+    func calibrateBlackPatch(at samplePoint: CGPoint) async throws -> BlackCalibrationResult {
+        .refused(BlackCalibrationRefusal(code: .noNewPicture))
     }
     func enableWhiteBalance() async throws {}
     func disableWhiteBalance() async {}
@@ -104,6 +103,8 @@ actor MockCameraEngine: CameraEngineProtocol {
     func enableBlackPoint() async throws {}
     func disableBlackPoint() async {}
     func clearBlackPoint() async {}
+    func clearBlackBalance() async {}
+    func clearBlackLevel() async {}
     nonisolated func currentPixelBuffer(stream: StreamId) -> CVPixelBuffer? { nil }
     nonisolated var consumers: ConsumerRegistry { ConsumerRegistry() }
 }

@@ -87,17 +87,13 @@ public enum EngineError: Error, Sendable {
     /// touching white balance, and during a calibration `setResolution(...)`)
     /// must not race with it. Phase-2 design §2b concurrency contract.
     case calibrationInProgress
-    /// A `calibrateBlack()` call could not derive a valid black point — the
-    /// sampled patch was not dark enough (too few near-black pixels). The
-    /// `reason` is operator-facing (e.g. "point at a uniformly dark field").
-    case blackPointCalibrationFailed(reason: String)
     /// `enableWhiteBalance()` / `enableWhitePoint()` was called before a white
     /// patch was calibrated (or, for the white balance, while it is in auto, where a
     /// software residual can't sit on moving hardware gains). Run
     /// `calibrateWhitePatch(at:)` first.
     case whiteBalanceNotCalibrated
-    /// `enableBlackPoint()` was called before a dark field was calibrated (the
-    /// stored offsets are still identity). Run `calibrateBlack()` first.
+    /// `enableBlackPoint()` was called while neither a black level nor a black
+    /// balance is set. Run `calibrateBlackPatch(at:)` first.
     case blackPointNotCalibrated
 }
 
@@ -146,14 +142,10 @@ extension EngineError: LocalizedError {
             return "The output path is outside the app's sandbox and can't be written: \(url.path)"
         case .calibrationInProgress:
             return "A calibration is in progress — try again once it finishes."
-        case .blackPointCalibrationFailed(let reason):
-            return reason
         case .whiteBalanceNotCalibrated:
             return "White isn't calibrated. Point at blank glass and calibrate before enabling it."
         case .blackPointNotCalibrated:
-            return
-                "Black point isn't calibrated. Point at a dark field and run "
-                + "black-point calibration before enabling the black point."
+            return "Black isn't calibrated. Tap a dark spot to calibrate it before enabling it."
         }
     }
 }

@@ -384,14 +384,27 @@ public struct ProcessingParameters: Sendable, Hashable, Codable {
 
     // MARK: - linear-normalization-stage (applied in linear light, pre-grade)
 
-    /// Per-channel linear black point that offsets dark values toward 0 (identity `0`).
+    /// Per-channel black, as light (sRGB-decoded), that is subtracted from each pixel (identity `0`).
     ///
     /// Folded into the normalization affine `b` term when `blackPointEnabled`.
-    /// Derived statistically (`mean + blackPointSigmaK·σ`) from a dark field.
+    /// `CameraEngine.calibrateBlackPatch(at:)` measures it. It is the sum of the black level,
+    /// `blackLevel`, and the black balance, `blackBalance`.
     public var blackPointR: Double
     public var blackPointG: Double
     public var blackPointB: Double
     public var blackPointEnabled: Bool
+
+    /// The black level: the part of the black that all channels share, the smallest of the three.
+    ///
+    /// `CameraEngine.clearBlackLevel()` removes it and keeps `blackBalance`.
+    public var blackLevel: Double { min(blackPointR, blackPointG, blackPointB) }
+
+    /// The black balance: what each channel's black has above `blackLevel`.
+    ///
+    /// `CameraEngine.clearBlackBalance()` removes it and keeps `blackLevel`.
+    public var blackBalance: RgbSample {
+        RgbSample(r: blackPointR - blackLevel, g: blackPointG - blackLevel, b: blackPointB - blackLevel)
+    }
 
     /// Per-channel white-balance chroma residual gain (identity `1`).
     ///
@@ -410,6 +423,29 @@ public struct ProcessingParameters: Sendable, Hashable, Codable {
     /// It applies with or without `wbChroma`, also in automatic white balance.
     public var whitePointLevel: Double
     public var whitePointEnabled: Bool
+
+    // MARK: - What is set
+
+    // A calibration can measure the identity value (white factors of 1, a black of 0), so the
+    // engine marks what it measured, and a clear removes the mark.
+    var whiteBalanceMarked = false
+    var whiteLevelMarked = false
+    var blackLevelMarked = false
+    var blackBalanceMarked = false
+
+    /// Whether colour-cast factors are set, which a calibration can measure as 1.
+    public var isWhiteBalanceSet: Bool { whiteBalanceMarked || hasColourCastFactors }
+
+    /// Whether a white level is set, which a calibration can measure as 1.
+    public var isWhiteLevelSet: Bool { whiteLevelMarked || whitePointLevel != 1 }
+
+    /// Whether a black level is set, which a calibration can measure as 0.
+    public var isBlackLevelSet: Bool { blackLevelMarked || blackLevel != 0 }
+
+    /// Whether a black balance is set, which a calibration can measure as 0 in every channel.
+    public var isBlackBalanceSet: Bool {
+        blackBalanceMarked || blackBalance != RgbSample(r: 0, g: 0, b: 0)
+    }
 
     public init(
         brightness: Double = 0.0,
@@ -446,7 +482,7 @@ public struct ProcessingParameters: Sendable, Hashable, Codable {
     public static let identity = ProcessingParameters()
 
     /// Whether the colour-cast factors differ from identity.
-    var hasColourCastFactors: Bool {
+    private var hasColourCastFactors: Bool {
         wbChromaR != 1 || wbChromaG != 1 || wbChromaB != 1
     }
 
@@ -457,6 +493,7 @@ public struct ProcessingParameters: Sendable, Hashable, Codable {
         case blackPointR, blackPointG, blackPointB, blackPointEnabled
         case wbChromaR, wbChromaG, wbChromaB, wbChromaEnabled
         case whitePointLevel, whitePointEnabled
+        case whiteBalanceMarked, whiteLevelMarked, blackLevelMarked, blackBalanceMarked
     }
 
     /// Migration-safe decode: old `…v2` blobs predate the normalization fields,
@@ -490,5 +527,9 @@ public struct ProcessingParameters: Sendable, Hashable, Codable {
             try c.decodeIfPresent(Double.self, forKey: .whitePointLevel) ?? d.whitePointLevel
         whitePointEnabled =
             try c.decodeIfPresent(Bool.self, forKey: .whitePointEnabled) ?? d.whitePointEnabled
+        whiteBalanceMarked = try c.decodeIfPresent(Bool.self, forKey: .whiteBalanceMarked) ?? false
+        whiteLevelMarked = try c.decodeIfPresent(Bool.self, forKey: .whiteLevelMarked) ?? false
+        blackLevelMarked = try c.decodeIfPresent(Bool.self, forKey: .blackLevelMarked) ?? false
+        blackBalanceMarked = try c.decodeIfPresent(Bool.self, forKey: .blackBalanceMarked) ?? false
     }
 }

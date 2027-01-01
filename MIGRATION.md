@@ -406,3 +406,41 @@ case .refused(let refusal): show(refusal.errorDescription ?? refusal.message)
   non-fatal `configurationFailed` on `errorStream()`.
 - Waits for the camera follow the frame rate, so calls that set gains, focus or exposure
   allow longer at low frame rates.
+
+---
+
+## 9. Changes in v3.1.0
+
+This release removes `calibrateBlack()`, so code that calls it has to change.
+
+### Black calibration from a tapped patch
+
+Call `calibrateBlackPatch(at:)` with the point the operator tapped, on a spot that should be
+black. In Dart it is `calibrateBlackPatch(x:y:)`.
+
+```swift
+switch try await engine.calibrateBlackPatch(at: point) {
+case .calibrated(let values): show(values.blackLevel, values.blackBalance)
+case .refused(let refusal): show(refusal.errorDescription ?? refusal.message)
+}
+```
+
+- The patch and the refusal handling are those of `calibrateWhitePatch(at:)`. A refusal
+  (`tooBright`, `coloured`, `noNewPicture`) changes nothing.
+- The black of each colour is the 95th percentile of the pixels around the patch's dark
+  brightness peak, with no margin added. Pixels of value 0 count.
+- The white factors of the last white calibration are worked out again whenever the black
+  changes. This also holds for `enableBlackPoint()`, `disableBlackPoint()` and the clears.
+- New: `clearBlackBalance()` and `clearBlackLevel()`, and `ProcessingParameters.blackBalance`
+  and `blackLevel`. `clearBlackPoint()` clears both.
+- New: `isBlackLevelSet`, `isBlackBalanceSet`, `isWhiteBalanceSet` and `isWhiteLevelSet` on
+  `ProcessingParameters`, and in Dart on `CalibrationValues`. Use them instead of comparing
+  values with 0 or 1, which a calibration can measure. `enableBlackPoint()` and
+  `enableWhitePoint()` follow them.
+- `setProcessingParams(.identity)` and the clears unset. To change one value and keep what is
+  set, change it on the value of `currentProcessingParametersSnapshot()`.
+
+Removed: `calibrateBlack()`, `BlackPointDebug`, `BlackPointChannelStats`,
+`EngineError.blackPointCalibrationFailed`, `CameraEngine.calibrationPatchSizePx` (use
+`CalibrationSample.region(around:in:)`), `CalibrationCompute.blackPointDebug` and
+`blackPointOffsets`, and in Dart `CameraErrorCode.calibrationFailed`.

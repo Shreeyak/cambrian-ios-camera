@@ -34,41 +34,12 @@ enum Constants {
     static let frameResultHeartbeatIntervalFrames: Int = 10  // 30 fps ÷ 3 Hz
     // Session-only teardown budget for setResolution (03-camera-session.md).
     static let resolutionResizeTimeoutSeconds: Double = 5.0
-    // Stage 04 — color pipeline + sample-center-patch (architecture/constants.md).
-    /// Side in pixels of the square that black-point calibration reads (constants.md line 35).
-    static let centerPatchSizePx: Int = 96
     // MARK: - linear-normalization-stage — color-normalization constants
 
     /// The value in **display (gamma) space** that the white level lifts a patch's peak to: 200/255.
     ///
     /// Lines on the slide are up to 2.4 times as bright as the glass, so the glass stays well below full.
     static let whitePointTargetDisplay: Double = 200.0 / 255.0
-
-    /// Black-point noise margin as a **σ-multiplier**: `offset = mean + k·σ`.
-    ///
-    /// Statistical noise margin (design D7). `k = 1.5` drives ~93% of the
-    /// (linear-light) noise band to the clamp floor,
-    /// a deliberately gentle crush that preserves dim signal (fluorescence).
-    static let blackPointSigmaK: Double = 1.5
-
-    /// Black-point near-black sample threshold in **gamma/display** space (0…1).
-    ///
-    /// Only patch pixels whose (gamma) channel value is below this are counted as
-    /// "black" for the black-point statistic — a stray bright or colored pixel in
-    /// the 96² patch can't inflate the black level (which over-crushed and tinted
-    /// the image). `0.3` ≈ 76/255: comfortably above a real dark field yet well
-    /// below any mid-tone. Build-time tunable (design D8, revised 2026-06-23).
-    static let blackPointMaxSampleGamma: Double = 0.3
-
-    /// Minimum fraction of the sampled patch that must pass the near-black gate
-    /// for a black-point calibration to be accepted (0…1).
-    ///
-    /// Guards against a sliver of dark pixels on an otherwise bright/non-uniform
-    /// surface driving the black point: unless at least this fraction of the patch
-    /// is genuinely near-black, calibration fails rather than applying an offset
-    /// derived from a non-representative minority. `0.4` ≈ require the patch to be
-    /// mostly (not merely partly) dark. Build-time tunable.
-    static let blackPointMinKeptFraction: Double = 0.4
 
     /// Per-step log2-space cap on the gain change of `CalibrationCompute.grayWorldGains`.
     static let wbGrayWorldLogCap: Float = 0.25

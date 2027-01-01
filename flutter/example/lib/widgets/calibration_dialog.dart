@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:cambrian_ios_camera/cambrian_ios_camera.dart';
 
-/// Modal dialog for the black point, and for clearing the white balance and the
-/// white level. White is calibrated by tapping the preview.
+/// Modal dialog for clearing the calibrations. White and black are calibrated by
+/// tapping and long-pressing the preview.
 class CalibrationDialog extends StatefulWidget {
   final CameraEngine engine;
   const CalibrationDialog({super.key, required this.engine});
@@ -40,17 +40,24 @@ class _CalibrationDialogState extends State<CalibrationDialog> {
   Widget build(BuildContext context) => AlertDialog(
         title: const Text('Calibration'),
         content: Column(mainAxisSize: MainAxisSize.min, children: [
-          const Text('Tap a white area of the preview to calibrate white.'),
+          const Text('Tap a white area of the preview to calibrate white.\n'
+              'Long-press a black area to calibrate black.'),
           if (_busy) const CircularProgressIndicator(),
           if (!_busy && _message != null) Text(_message!),
           const SizedBox(height: 16),
           Wrap(spacing: 8, runSpacing: 8, children: [
-            FilledButton(
+            OutlinedButton(
                 onPressed: _busy
                     ? null
-                    : () => _run(widget.engine.calibrateBlack,
-                        'Black point calibrated.'),
-                child: const Text('Black point')),
+                    : () => _run(widget.engine.clearBlackBalance,
+                        'Black balance cleared.'),
+                child: const Text('Clear black balance')),
+            OutlinedButton(
+                onPressed: _busy
+                    ? null
+                    : () => _run(widget.engine.clearBlackLevel,
+                        'Black level cleared.'),
+                child: const Text('Clear black level')),
             OutlinedButton(
                 onPressed: _busy
                     ? null

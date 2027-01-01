@@ -1,9 +1,8 @@
 import Foundation
 
-/// Pure helpers for white-balance and black-balance calibration math.
+/// Pure helpers for calibration math.
 ///
-/// Called from `CalibrationViewModel` (07-settings.md §Calibration). The engine
-/// applies `ProcessingParameters` / `CameraSettings`; the math derivation lives
+/// The engine applies `ProcessingParameters` / `CameraSettings`; the math derivation lives
 /// here so it stays unit-testable without an `AVCaptureSession`.
 public enum CalibrationCompute {
 
@@ -96,7 +95,7 @@ public enum CalibrationCompute {
         return exp2(cappedLog)
     }
 
-    // MARK: - linear-normalization-stage: statistical black point
+    // MARK: - sRGB transfer functions
 
     /// sRGB EOTF (gamma → linear) — the TRUE piecewise curve (IEC 61966-2-1).
     ///
@@ -109,106 +108,6 @@ public enum CalibrationCompute {
     /// test (which round-trips through the shader helpers).
     static func srgbToLinear(_ c: Double) -> Double {
         c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
-    }
-
-    /// Per-channel **linear** black-point offsets from a dark-field readback.
-    ///
-    /// Thin wrapper over `blackPointDebug` (which carries the full diagnostics);
-    /// returns just the applied offsets. See `blackPointDebug` for the algorithm.
-    public static func blackPointOffsets(
-        pixels: [SIMD3<Float>], width: Int, height: Int, patch: Int
-    ) -> (r: Double, g: Double, b: Double) {
-        let d = blackPointDebug(
-            pixels: pixels, width: width, height: height, patch: patch)
-        return (d.r.offsetLinear, d.g.offsetLinear, d.b.offsetLinear)
-    }
-
-    /// Per-channel black-point diagnostics from a dark-field readback: the linear
-    /// offset and per-channel statistics.
-    ///
-    /// Patch-only + near-black per-pixel gate (design D8, revised 2026-06-23), all
-    /// offset statistics in LINEAR light:
-    ///   1. Look only at the centered `patch × patch` window (the full-frame
-    ///      value-mask was dropped — it pulled in per-channel-divergent pixels that
-    ///      over-inflated the offsets and tinted the image).
-    ///   2. Keep a pixel only if EVERY channel is near-black ((gamma) value
-    ///      `< blackPointMaxSampleGamma`); a pixel bright in any channel is dropped
-    ///      wholesale, so all channels are estimated from the same dark-pixel set
-    ///      (consistent per-channel offsets, no tinting). `keptCount` reports how
-    ///      many survived — `0` means the surface was too bright to black-point.
-    ///   3. `offset = mean + blackPointSigmaK·σ` over the kept pixels (per channel);
-    ///      no kept pixels ⇒ offset `0`.
-    ///
-    /// - Parameters:
-    ///   - pixels: row-major gamma-encoded RGB, one entry per pixel.
-    ///   - width, height: frame dimensions (`pixels.count == width * height`).
-    ///   - patch: center-patch side length in pixels (the only region sampled).
-    public static func blackPointDebug(
-        pixels: [SIMD3<Float>], width: Int, height: Int, patch: Int
-    ) -> BlackPointDebug {
-        let kSig = Constants.blackPointSigmaK
-        let maxSample = Constants.blackPointMaxSampleGamma
-        let half = patch / 2
-        let cx = width / 2
-        let cy = height / 2
-        let x0 = max(0, cx - half)
-        let x1 = min(width, cx + half)
-        let y0 = max(0, cy - half)
-        let y1 = min(height, cy + half)
-        let pw = max(0, x1 - x0)
-        let ph = max(0, y1 - y0)
-        let emptyStats = BlackPointChannelStats(
-            offsetLinear: 0, meanGamma: 0, minGamma: 0, maxGamma: 0)
-        guard width > 0, height > 0, pixels.count == width * height, pw > 0, ph > 0
-        else {
-            return BlackPointDebug(
-                keptCount: 0, totalCount: 0, r: emptyStats, g: emptyStats, b: emptyStats)
-        }
-
-        var sum = SIMD3<Double>(repeating: 0)
-        var sumSq = SIMD3<Double>(repeating: 0)
-        var gammaSum = SIMD3<Double>(repeating: 0)
-        var minG = SIMD3<Double>(repeating: 1)
-        var maxG = SIMD3<Double>(repeating: 0)
-        var keptCount = 0
-        for y in y0..<y1 {
-            for x in x0..<x1 {
-                let p = pixels[y * width + x]
-                let g = SIMD3<Double>(Double(p.x), Double(p.y), Double(p.z))
-                minG = SIMD3(min(minG.x, g.x), min(minG.y, g.y), min(minG.z, g.z))
-                maxG = SIMD3(max(maxG.x, g.x), max(maxG.y, g.y), max(maxG.z, g.z))
-                // Per-pixel near-black gate: keep only if every channel is dark.
-                if g.x < maxSample && g.y < maxSample && g.z < maxSample {
-                    let l = SIMD3<Double>(srgbToLinear(g.x), srgbToLinear(g.y), srgbToLinear(g.z))
-                    sum += l
-                    sumSq += l * l
-                    gammaSum += g
-                    keptCount += 1
-                }
-            }
-        }
-
-        // Per channel: mean + k·σ over kept pixels (population var = E[x²]−E[x]²,
-        // clamped ≥ 0). No kept pixels ⇒ offset 0.
-        func stats(
-            _ s: Double, _ sq: Double, _ gSum: Double, _ minc: Double, _ maxc: Double
-        ) -> BlackPointChannelStats {
-            guard keptCount > 0 else {
-                return BlackPointChannelStats(
-                    offsetLinear: 0, meanGamma: 0, minGamma: minc, maxGamma: maxc)
-            }
-            let n = Double(keptCount)
-            let m = s / n
-            let v = max(0, sq / n - m * m)
-            return BlackPointChannelStats(
-                offsetLinear: m + kSig * v.squareRoot(),
-                meanGamma: gSum / n, minGamma: minc, maxGamma: maxc)
-        }
-        return BlackPointDebug(
-            keptCount: keptCount, totalCount: pw * ph,
-            r: stats(sum.x, sumSq.x, gammaSum.x, minG.x, maxG.x),
-            g: stats(sum.y, sumSq.y, gammaSum.y, minG.y, maxG.y),
-            b: stats(sum.z, sumSq.z, gammaSum.z, minG.z, maxG.z))
     }
 
     /// The inverse of `srgbToLinear(_:)`.

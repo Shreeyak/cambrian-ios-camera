@@ -302,6 +302,14 @@ The locked hardware gains, or `nil` while the camera adjusts them by itself.
 let isChromaEnabled: Bool
 ```
 
+### isWhiteLevelSet
+
+```swift
+let isWhiteLevelSet: Bool
+```
+
+Whether a white level is set, which a calibration can measure as 1.
+
 ### isWhitePointEnabled
 
 ```swift
@@ -382,100 +390,180 @@ let green: Float
 let red: Float
 ```
 
-## BlackPointDebug
+## BlackCalibrationResult
+
+*Enum*
+
+```swift
+enum BlackCalibrationResult
+```
+
+What `CameraEngine.calibrateBlackPatch(at:)` did.
+
+### BlackCalibrationResult.calibrated(_:)
+
+```swift
+case calibrated(BlackCalibration)
+```
+
+The black point is in force.
+
+### BlackCalibrationResult.refused(_:)
+
+```swift
+case refused(BlackCalibrationRefusal)
+```
+
+Nothing changed.
+
+## BlackCalibration
 
 *Struct*
 
 ```swift
-struct BlackPointDebug
+struct BlackCalibration
 ```
 
-Per-channel black-point calibration diagnostics.
+The values that one dark patch gave.
 
-### init(keptCount:totalCount:r:g:b:)
+### init(black:peak:whiteChroma:whiteLevel:sample:)
 
 ```swift
-init(keptCount: Int, totalCount: Int, r: BlackPointChannelStats, g: BlackPointChannelStats, b: BlackPointChannelStats)
+init(black: RgbSample, peak: Double, whiteChroma: RgbSample, whiteLevel: Double, sample: CalibrationSample)
 ```
 
-### b
+### black
 
 ```swift
-let b: BlackPointChannelStats
+let black: RgbSample
 ```
 
-### g
+The black of each colour, as the camera delivers it, gamma-encoded from 0 to 1. Times 255 it is the camera value. `ProcessingParameters.blackPointR`, `blackPointG` and `blackPointB` hold the same black as light (sRGB-decoded), which the shader subtracts.
+
+### blackBalance
 
 ```swift
-let g: BlackPointChannelStats
+var blackBalance: RgbSample { get }
 ```
 
-### keptCount
+The black balance, what each value of `black` has above `blackLevel`.
+
+### blackLevel
 
 ```swift
-let keptCount: Int
+var blackLevel: Double { get }
 ```
 
-Pixels that passed the per-pixel near-black gate (all channels < threshold).
+The black level, the smallest of the three values of `black`.
 
-### r
+### peak
 
 ```swift
-let r: BlackPointChannelStats
+let peak: Double
 ```
 
-### totalCount
+The brightness of the dark peak that the black was read around, from 0 to 1.
+
+### sample
 
 ```swift
-let totalCount: Int
+let sample: CalibrationSample
 ```
 
-Total pixels in the sampled patch.
+Where and when the patch was read.
 
-## BlackPointChannelStats
+### whiteChroma
+
+```swift
+let whiteChroma: RgbSample
+```
+
+The colour-cast factors after this black, `ProcessingParameters.wbChromaR`, `wbChromaG` and `wbChromaB`.
+
+### whiteLevel
+
+```swift
+let whiteLevel: Double
+```
+
+The white level after this black, `ProcessingParameters.whitePointLevel`.
+
+## BlackCalibrationRefusal
 
 *Struct*
 
 ```swift
-struct BlackPointChannelStats
+struct BlackCalibrationRefusal
 ```
 
-Per-channel diagnostics from a black-point calibration (linear-normalization-stage). Surfaced to the demo app so an operator can see *why* a calibration produced the offset it did — e.g. a too-bright surface yields `keptCount == 0` and a high `maxGamma`, explaining a zero (no-op) black point.
+Why `CameraEngine.calibrateBlackPatch(at:)` changed nothing, in words for the operator.
 
-### init(offsetLinear:meanGamma:minGamma:maxGamma:)
+### init(code:)
 
 ```swift
-init(offsetLinear: Double, meanGamma: Double, minGamma: Double, maxGamma: Double)
+init(code: Code)
 ```
 
-### maxGamma
+### init(rawValue:)
 
 ```swift
-let maxGamma: Double
+init?(rawValue: String)
 ```
 
-Max over ALL patch pixels (gamma) — if this exceeds the near-black threshold, those pixels were gated out.
-
-### meanGamma
+### BlackCalibrationRefusal.Code.coloured
 
 ```swift
-let meanGamma: Double
+case coloured
 ```
 
-Mean of the *kept* (near-black) pixels, in gamma/display space (0…1).
+The blacks of the colours are more than 30 of 255 apart.
 
-### minGamma
+### BlackCalibrationRefusal.Code.noNewPicture
 
 ```swift
-let minGamma: Double
+case noNewPicture
 ```
 
-Min over ALL patch pixels (gamma) — shows how dark the darkest pixel was.
+The camera delivered no new frame to measure.
 
-### offsetLinear
+### BlackCalibrationRefusal.Code.tooBright
 
 ```swift
-let offsetLinear: Double
+case tooBright
 ```
 
-The applied linear black-point offset (`mean + k·σ` over the kept pixels).
+The patch has no dark brightness that enough of it shares, or a colour's black is above 64 of 255.
+
+### advice
+
+```swift
+var advice: String { get }
+```
+
+What the operator can do, as a full sentence.
+
+### code
+
+```swift
+let code: Code
+```
+
+### errorDescription
+
+```swift
+var errorDescription: String? { get }
+```
+
+### message
+
+```swift
+var message: String { get }
+```
+
+What is wrong, as a full sentence.
+
+### BlackCalibrationRefusal.Code
+
+```swift
+enum Code
+```

@@ -182,21 +182,13 @@ Wraps framework errors without losing root cause.
 case alreadyOpen
 ```
 
-### EngineError.blackPointCalibrationFailed(reason:)
-
-```swift
-case blackPointCalibrationFailed(reason: String)
-```
-
-A `calibrateBlack()` call could not derive a valid black point — the sampled patch was not dark enough (too few near-black pixels). The `reason` is operator-facing (e.g. "point at a uniformly dark field").
-
 ### EngineError.blackPointNotCalibrated
 
 ```swift
 case blackPointNotCalibrated
 ```
 
-`enableBlackPoint()` was called before a dark field was calibrated (the stored offsets are still identity). Run `calibrateBlack()` first.
+`enableBlackPoint()` was called while neither a black level nor a black balance is set. Run `calibrateBlackPatch(at:)` first.
 
 ### EngineError.calibrationInProgress
 

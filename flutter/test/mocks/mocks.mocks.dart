@@ -61,6 +61,17 @@ class _FakeWhiteCalibrationResult_2 extends _i1.SmartFake
         );
 }
 
+class _FakeBlackCalibrationResult_3 extends _i1.SmartFake
+    implements _i2.BlackCalibrationResult {
+  _FakeBlackCalibrationResult_3(
+    Object parent,
+    Invocation parentInvocation,
+  ) : super(
+          parent,
+          parentInvocation,
+        );
+}
+
 /// A class which mocks [CameraEngineHostApi].
 ///
 /// See the documentation for Mockito's code generation for more information.
@@ -296,14 +307,39 @@ class MockCameraEngineHostApi extends _i1.Mock
       ) as _i4.Future<_i2.WhiteCalibrationResult>);
 
   @override
-  _i4.Future<void> calibrateBlack() => (super.noSuchMethod(
+  _i4.Future<_i2.BlackCalibrationResult> calibrateBlackPatch(
+    double? x,
+    double? y,
+  ) =>
+      (super.noSuchMethod(
         Invocation.method(
-          #calibrateBlack,
+          #calibrateBlackPatch,
+          [
+            x,
+            y,
+          ],
+        ),
+        returnValue: _i4.Future<_i2.BlackCalibrationResult>.value(
+            _FakeBlackCalibrationResult_3(
+          this,
+          Invocation.method(
+            #calibrateBlackPatch,
+            [
+              x,
+              y,
+            ],
+          ),
+        )),
+      ) as _i4.Future<_i2.BlackCalibrationResult>);
+
+  @override
+  _i4.Future<_i2.CalibrationValues?> calibrationValues() => (super.noSuchMethod(
+        Invocation.method(
+          #calibrationValues,
           [],
         ),
-        returnValue: _i4.Future<void>.value(),
-        returnValueForMissingStub: _i4.Future<void>.value(),
-      ) as _i4.Future<void>);
+        returnValue: _i4.Future<_i2.CalibrationValues?>.value(),
+      ) as _i4.Future<_i2.CalibrationValues?>);
 
   @override
   _i4.Future<void> enableWhiteBalance() => (super.noSuchMethod(
@@ -389,6 +425,26 @@ class MockCameraEngineHostApi extends _i1.Mock
   _i4.Future<void> clearBlackPoint() => (super.noSuchMethod(
         Invocation.method(
           #clearBlackPoint,
+          [],
+        ),
+        returnValue: _i4.Future<void>.value(),
+        returnValueForMissingStub: _i4.Future<void>.value(),
+      ) as _i4.Future<void>);
+
+  @override
+  _i4.Future<void> clearBlackBalance() => (super.noSuchMethod(
+        Invocation.method(
+          #clearBlackBalance,
+          [],
+        ),
+        returnValue: _i4.Future<void>.value(),
+        returnValueForMissingStub: _i4.Future<void>.value(),
+      ) as _i4.Future<void>);
+
+  @override
+  _i4.Future<void> clearBlackLevel() => (super.noSuchMethod(
+        Invocation.method(
+          #clearBlackLevel,
           [],
         ),
         returnValue: _i4.Future<void>.value(),

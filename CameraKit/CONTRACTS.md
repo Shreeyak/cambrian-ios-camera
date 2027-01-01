@@ -65,30 +65,131 @@ let resumed = ManagedAtomic<Bool>(false)
 let resumeOnce: @Sendable () -> Void = {
 ```
 
-## File: CameraKit/Sources/CameraKit/BlackPointDebug.swift
+## File: CameraKit/Sources/CameraKit/BlackCalibration.swift
 ```swift
-public struct BlackPointChannelStats: Sendable, Hashable {
+public enum BlackCalibrationResult: Sendable, Hashable {
 ⋮----
-public let offsetLinear: Double
+public struct BlackCalibration: Sendable, Hashable {
 ⋮----
-public let meanGamma: Double
+public let black: RgbSample
 ⋮----
-public let minGamma: Double
+public let peak: Double
 ⋮----
-public let maxGamma: Double
+public let whiteChroma: RgbSample
 ⋮----
-public init(offsetLinear: Double, meanGamma: Double, minGamma: Double, maxGamma: Double) {
+public let whiteLevel: Double
 ⋮----
-public struct BlackPointDebug: Sendable {
+public let sample: CalibrationSample
 ⋮----
-public let keptCount: Int
+public var blackLevel: Double { min(black.r, black.g, black.b) }
 ⋮----
-public let totalCount: Int
-public let r: BlackPointChannelStats
-public let g: BlackPointChannelStats
-public let b: BlackPointChannelStats
+public var blackBalance: RgbSample {
 ⋮----
 public init(
+⋮----
+public struct BlackCalibrationRefusal: Error, Sendable, Hashable, LocalizedError {
+public enum Code: String, Sendable, Hashable, CaseIterable {
+⋮----
+public let code: Code
+⋮----
+public init(code: Code) {
+⋮----
+public var message: String {
+⋮----
+public var advice: String {
+⋮----
+public var errorDescription: String? { "\(message) \(advice)" }
+```
+
+## File: CameraKit/Sources/CameraKit/BlackStatistics.swift
+```swift
+struct BlackStatistics: Sendable {
+⋮----
+static let peakLimit = 64
+⋮----
+static let colourRows = peakLimit + LumaPeak.reach
+static let bins = 256
+⋮----
+static let counterCount = bins + colourRows * 3 * bins
+⋮----
+static let leastShare = 0.05
+⋮----
+static let percentile = 95
+⋮----
+let counters: [Int]
+⋮----
+init(counters: [Int]) {
+⋮----
+var darkPeak: DarkPeak? {
+let luma = Array(counters[0..<Self.bins])
+let total = luma.reduce(0, +)
+⋮----
+let smooth = LumaPeak.smoothed(luma)
+var best: Int?
+⋮----
+let near = luma[max(0, bin - LumaPeak.reach)...(bin + LumaPeak.reach)].reduce(0, +)
+⋮----
+let rows = max(0, best - LumaPeak.reach)...(best + LumaPeak.reach)
+func black(_ channel: Int) -> Int {
+var histogram = [Int](repeating: 0, count: Self.bins)
+⋮----
+let start = Self.bins + (row * 3 + channel) * Self.bins
+⋮----
+let rank = (histogram.reduce(0, +) * Self.percentile + 99) / 100
+var sum = 0
+⋮----
+struct DarkPeak: Sendable, Hashable {
+let value: Int
+let red: Int
+let green: Int
+let blue: Int
+⋮----
+struct BlackSearch: Sendable {
+⋮----
+static let leastBandFrames = 3
+⋮----
+static let highestBlack = 64
+⋮----
+static let widestSpread = 30
+⋮----
+private var found: [DarkPeak] = []
+private var frames = 0
+⋮----
+mutating func take(_ peak: DarkPeak?) {
+⋮----
+func result() throws -> DarkPeak {
+func brightness(_ peak: DarkPeak) -> (Int, Int) { (peak.value, peak.red + peak.green + peak.blue) }
+let chosen: DarkPeak?
+⋮----
+let colours = [chosen.red, chosen.green, chosen.blue]
+⋮----
+struct WhitePatch: Sendable, Hashable, Codable {
+⋮----
+private let spotValues: SIMD3<Double>
+⋮----
+private let blackValues: SIMD3<Double>
+private let chromaValues: SIMD3<Double>
+⋮----
+let peak: Double
+⋮----
+var followsChroma = true
+⋮----
+var followsLevel = true
+⋮----
+init(spot: RgbSample, peak: Double, black: RgbSample, chroma: RgbSample) {
+⋮----
+func applied(to processing: ProcessingParameters) -> ProcessingParameters {
+func sample(_ values: SIMD3<Double>) -> RgbSample { RgbSample(r: values.x, g: values.y, b: values.z) }
+let spot = sample(spotValues)
+let black = processing.effectiveBlack
+var next = processing
+⋮----
+let chroma = WhiteBalanceSearch.chroma(for: spot, above: black)
+⋮----
+let chroma = RgbSample(r: next.wbChromaR, g: next.wbChromaG, b: next.wbChromaB)
+let shift =
+⋮----
+var effectiveBlack: RgbSample {
 ```
 
 ## File: CameraKit/Sources/CameraKit/CMTime+Nanoseconds.swift
@@ -127,43 +228,6 @@ let logR = log2(max(ratio, 1e-6))
 let cappedLog = max(-cap, min(cap, logR))
 ⋮----
 static func srgbToLinear(_ c: Double) -> Double {
-⋮----
-public static func blackPointOffsets(
-⋮----
-let d = blackPointDebug(
-⋮----
-public static func blackPointDebug(
-⋮----
-let kSig = Constants.blackPointSigmaK
-let maxSample = Constants.blackPointMaxSampleGamma
-let half = patch / 2
-let cx = width / 2
-let cy = height / 2
-let x0 = max(0, cx - half)
-let x1 = min(width, cx + half)
-let y0 = max(0, cy - half)
-let y1 = min(height, cy + half)
-let pw = max(0, x1 - x0)
-let ph = max(0, y1 - y0)
-let emptyStats = BlackPointChannelStats(
-⋮----
-var sum = SIMD3<Double>(repeating: 0)
-var sumSq = SIMD3<Double>(repeating: 0)
-var gammaSum = SIMD3<Double>(repeating: 0)
-var minG = SIMD3<Double>(repeating: 1)
-var maxG = SIMD3<Double>(repeating: 0)
-var keptCount = 0
-⋮----
-let p = pixels[y * width + x]
-let g = SIMD3<Double>(Double(p.x), Double(p.y), Double(p.z))
-⋮----
-let l = SIMD3<Double>(srgbToLinear(g.x), srgbToLinear(g.y), srgbToLinear(g.z))
-⋮----
-func stats(
-⋮----
-let n = Double(keptCount)
-let m = s / n
-let v = max(0, sq / n - m * m)
 ⋮----
 static func linearToSrgb(_ c: Double) -> Double {
 ```
@@ -292,7 +356,11 @@ private var isResettingWhiteBalance = false
 ⋮----
 private var isWhiteBalanceBusy: Bool { calibrationTask != nil || isResettingWhiteBalance }
 ⋮----
-private var isWhiteBalanceCalibrated = false
+private var whitePatch: WhitePatch?
+⋮----
+private var processingInForce: ProcessingParameters {
+⋮----
+private var whitePatchInForce: WhitePatch? {
 ⋮----
 private var automaticWhiteBalanceGains: WhiteBalanceGains?
 private nonisolated let frameResultContinuationBox =
@@ -555,10 +623,11 @@ public nonisolated func currentPixelBuffer(stream: StreamId) -> CVPixelBuffer? {
 public nonisolated func lockedPixels(stream: StreamId) -> PixelHandle? {
 ⋮----
 public func setProcessingParams(_ params: ProcessingParameters) async {
+let previous = processingInForce
+var patch = whitePatchInForce
 ⋮----
-let previous = currentProcessing ?? .identity
-⋮----
-let toSave = params
+private func putInForce(_ params: ProcessingParameters, patch: WhitePatch?) {
+var params = params
 ⋮----
 private func validateCropRegion(_ rect: Rect, captureSize: Size) throws {
 ⋮----
@@ -650,7 +719,6 @@ let maxGain = try await maxWhiteBalanceGain()
 let before = try await earlierWhiteBalance(maxGain: maxGain)
 ⋮----
 let start = automaticWhiteBalanceGains ?? before.gains
-let found = try await measureWhite(
 ⋮----
 private func measureWhite(
 ⋮----
@@ -663,8 +731,7 @@ var step = try search.take(first)
 var tap =
 ⋮----
 var correction = currentProcessing ?? .identity
-let black =
-⋮----
+let black = correction.effectiveBlack
 let provisional = WhiteBalanceSearch.chroma(for: best.spot, above: black)
 ⋮----
 var samples = PatchSamples(lasting: PatchSamples.windowNs)
@@ -677,6 +744,8 @@ let window = WhiteBalanceSearch.Reading(
 let chroma = WhiteBalanceSearch.chroma(for: window.spot, above: black)
 let shift =
 ⋮----
+let calibration = WhiteCalibration(
+⋮----
 private func settledTap(
 ⋮----
 var tap = try await naturalTap(appliedAt: lockGains(gains), of: pipeline)
@@ -688,11 +757,11 @@ var samples = PatchSamples(lasting: PatchSamples.readingNs)
 ⋮----
 let spot = samples.spot
 ⋮----
-private func keepWhite(_ calibration: WhiteCalibration) async throws {
+private func keepWhite(_ calibration: WhiteCalibration, of patch: WhitePatch) async throws {
 ⋮----
 var manual = CameraSettings()
 ⋮----
-var processing = currentProcessing ?? .identity
+var processing = processingInForce
 ⋮----
 private struct EarlierWhiteBalance {
 let state: WhiteBalanceSnapshot
@@ -717,9 +786,10 @@ public func whiteBalanceSnapshot() async throws -> WhiteBalanceSnapshot {
 ⋮----
 private func currentWhiteBalance() async throws -> WhiteBalanceSnapshot {
 ⋮----
-let processing = currentProcessing ?? .identity
-let isCalibrated = isWhiteBalanceCalibrated
+let processing = processingInForce
+let isCalibrated = processing.isWhiteBalanceSet
 let automatic = automaticWhiteBalanceGains
+let patch = whitePatchInForce
 ⋮----
 let maxGain = await device.maxWhiteBalanceGain
 func supported(_ gain: Double) -> Float { min(maxGain, max(1, Float(gain))) }
@@ -729,19 +799,26 @@ public func restoreWhiteBalance(_ state: WhiteBalanceSnapshot) async throws {
 private func applyWhiteBalance(_ state: WhiteBalanceSnapshot) async throws {
 var settings = CameraSettings()
 ⋮----
-private func applyWhiteBalanceProcessing(_ state: WhiteBalanceSnapshot) async {
+private func applyWhiteBalanceProcessing(_ state: WhiteBalanceSnapshot) {
+var next = state.applied(to: processingInForce)
 ⋮----
-public func calibrateBlack() async throws -> BlackPointDebug {
+public func calibrateBlackPatch(at samplePoint: CGPoint) async throws -> BlackCalibrationResult {
 ⋮----
-let task = Task<BlackPointDebug, Error> { [self] in
+let task = Task<BlackCalibrationResult, Error> { [self] in
 ⋮----
-let rb = try await pipeline.readbackNaturalCenterRegion(
+private func measureBlack(
 ⋮----
-let debug = CalibrationCompute.blackPointDebug(
+var tap = try await nextNaturalTap(of: pipeline)
+let firstNs = tap.timestampNs
+var search = BlackSearch()
 ⋮----
-let keptFraction =
+let found = try search.result()
 ⋮----
-var next = currentProcessing ?? .identity
+let black = RgbSample(
+⋮----
+var next = processingInForce
+⋮----
+let kept = currentProcessing ?? next
 ⋮----
 private var isWhiteBalanceLocked: Bool {
 ⋮----
@@ -759,13 +836,17 @@ public func clearWhiteLevel() async throws {
 ⋮----
 public func enableBlackPoint() async throws {
 ⋮----
-var next = p
-⋮----
 public func disableBlackPoint() async {
 ⋮----
 public func clearBlackPoint() async {
 ⋮----
-public static var calibrationPatchSizePx: Int { Constants.centerPatchSizePx }
+public func clearBlackBalance() async {
+let current = processingInForce
+let level = current.blackLevel
+⋮----
+public func clearBlackLevel() async {
+⋮----
+private func keepBlack(_ black: RgbSample, levelSet: Bool, balanceSet: Bool) async {
 ⋮----
 public nonisolated func getPersistedProcessingParameters() -> ProcessingParameters? {
 ⋮----
@@ -998,7 +1079,7 @@ func startRecording(options: RecordingOptions) async throws -> RecordingStart
 func stopRecording() async throws -> String
 ⋮----
 func calibrateWhitePatch(at samplePoint: CGPoint) async throws -> WhiteCalibrationResult
-func calibrateBlack() async throws -> BlackPointDebug
+func calibrateBlackPatch(at samplePoint: CGPoint) async throws -> BlackCalibrationResult
 ⋮----
 func enableWhiteBalance() async throws
 func disableWhiteBalance() async
@@ -1009,6 +1090,8 @@ func clearWhiteLevel() async throws
 func enableBlackPoint() async throws
 func disableBlackPoint() async
 func clearBlackPoint() async
+func clearBlackBalance() async
+func clearBlackLevel() async
 ⋮----
 nonisolated func currentPixelBuffer(stream: StreamId) -> CVPixelBuffer?
 ```
@@ -1373,6 +1456,10 @@ public var blackPointG: Double
 public var blackPointB: Double
 public var blackPointEnabled: Bool
 ⋮----
+public var blackLevel: Double { min(blackPointR, blackPointG, blackPointB) }
+⋮----
+public var blackBalance: RgbSample {
+⋮----
 public var wbChromaR: Double
 public var wbChromaG: Double
 public var wbChromaB: Double
@@ -1381,9 +1468,22 @@ public var wbChromaEnabled: Bool
 public var whitePointLevel: Double
 public var whitePointEnabled: Bool
 ⋮----
+var whiteBalanceMarked = false
+var whiteLevelMarked = false
+var blackLevelMarked = false
+var blackBalanceMarked = false
+⋮----
+public var isWhiteBalanceSet: Bool { whiteBalanceMarked || hasColourCastFactors }
+⋮----
+public var isWhiteLevelSet: Bool { whiteLevelMarked || whitePointLevel != 1 }
+⋮----
+public var isBlackLevelSet: Bool { blackLevelMarked || blackLevel != 0 }
+⋮----
+public var isBlackBalanceSet: Bool {
+⋮----
 public static let identity = ProcessingParameters()
 ⋮----
-var hasColourCastFactors: Bool {
+private var hasColourCastFactors: Bool {
 ⋮----
 private enum CodingKeys: String, CodingKey {
 ⋮----
@@ -1713,15 +1813,7 @@ static let frameResultHeartbeatIntervalFrames: Int = 10
 ⋮----
 static let resolutionResizeTimeoutSeconds: Double = 5.0
 ⋮----
-static let centerPatchSizePx: Int = 96
-⋮----
 static let whitePointTargetDisplay: Double = 200.0 / 255.0
-⋮----
-static let blackPointSigmaK: Double = 1.5
-⋮----
-static let blackPointMaxSampleGamma: Double = 0.3
-⋮----
-static let blackPointMinKeptFraction: Double = 0.4
 ⋮----
 static let wbGrayWorldLogCap: Float = 0.25
 ⋮----
@@ -2006,7 +2098,7 @@ private let eightBitNaturalPool: CVPixelBufferPool
 private let eightBitProcessedPool: CVPixelBufferPool
 private let rgba16fToBgra8PSO: MTLComputePipelineState
 ⋮----
-private let extractCenterRegionPSO: MTLComputePipelineState
+private let blackStatisticsPSO: MTLComputePipelineState
 ⋮----
 private(set) var captureSize: Size
 ⋮----
@@ -2225,15 +2317,7 @@ func drainLastBuffer() {
 ⋮----
 func seedPreviewMailboxes() {
 ⋮----
-static func scaledCenterPatchSize(captureSize: Size) -> Int {
-let baseShorter = min(
-⋮----
-let curShorter = min(captureSize.width, captureSize.height)
-let scaled = Int(
-⋮----
 func patchStatistics(
-⋮----
-let tex = tap.texture
 ⋮----
 var uniform = PatchUniform(
 ⋮----
@@ -2241,25 +2325,18 @@ var correction = ProcessingParameters.identity
 ⋮----
 var color = ColorUniform(correction)
 ⋮----
-let length = PatchStatistics.counterCount * MemoryLayout<UInt32>.stride
+let counters = try await count(
+⋮----
+func blackStatistics(_ region: Rect, of tap: NaturalTap) async throws -> BlackStatistics {
+var origin = SIMD2<UInt32>(UInt32(max(0, region.x)), UInt32(max(0, region.y)))
+⋮----
+private func count(
+⋮----
+let tex = tap.texture
+⋮----
+let length = number * MemoryLayout<UInt32>.stride
 ⋮----
 let values = UnsafeBufferPointer(
-⋮----
-func readbackNaturalCenterRegion(
-⋮----
-private func readbackCenterRegion(
-⋮----
-let s = max(1, min(side, source.width, source.height))
-let desc = MTLTextureDescriptor.texture2DDescriptor(
-⋮----
-let bytesPerRow = s * 4 * MemoryLayout<UInt16>.size
-let length = bytesPerRow * s
-⋮----
-let tgSize = MTLSize(width: 16, height: 16, depth: 1)
-let groups = MTLSize(width: (s + 15) / 16, height: (s + 15) / 16, depth: 1)
-⋮----
-let half = buf.contents().bindMemory(to: UInt16.self, capacity: s * s * 4)
-var pixels = [SIMD3<Float>](repeating: SIMD3<Float>(repeating: 0), count: s * s)
 ⋮----
 func setGateForTest(_ open: Bool) {
 ⋮----
@@ -2425,14 +2502,16 @@ init(value: Int, share: Double) {
 init?(histogram: [Int]) {
 let total = histogram.reduce(0, +)
 ⋮----
-let radius = Int((3 * Self.sigma).rounded(.up))
-let weights = (-radius...radius).map { exp(-Double($0 * $0) / (2 * Self.sigma * Self.sigma)) }
 var best = 0
 var bestHeight = -1.0
 ⋮----
-var weightSum = 0.0
-⋮----
 let near = histogram[max(0, best - Self.reach)...min(histogram.count - 1, best + Self.reach)]
+⋮----
+static func smoothed(_ histogram: [Int]) -> [Double] {
+let radius = Int((3 * sigma).rounded(.up))
+let weights = (-radius...radius).map { exp(-Double($0 * $0) / (2 * sigma * sigma)) }
+⋮----
+var weightSum = 0.0
 ⋮----
 struct WhiteLevelSearch: Sendable {
 static let highestLevel = 2.0
@@ -2822,7 +2901,27 @@ static func load(defaults: UserDefaults = .standard) -> CameraSettings? {
 ⋮----
 static let processingKey = "CameraKit.ProcessingParameters.v2"
 ⋮----
+struct StoredProcessing: Codable {
+var parameters: ProcessingParameters
+var whitePatch: WhitePatch?
+⋮----
+private enum CodingKeys: String, CodingKey { case whitePatch }
+⋮----
+init(parameters: ProcessingParameters, whitePatch: WhitePatch?) {
+⋮----
+init(from decoder: any Decoder) throws {
+⋮----
+let c = try decoder.container(keyedBy: CodingKeys.self)
+⋮----
+func encode(to encoder: any Encoder) throws {
+⋮----
+var c = encoder.container(keyedBy: CodingKeys.self)
+⋮----
 static func saveProcessing(
+⋮----
+let stored = StoredProcessing(parameters: params, whitePatch: whitePatch)
+⋮----
+static func loadStoredProcessing(defaults: UserDefaults = .standard) -> StoredProcessing? {
 ⋮----
 static func loadProcessing(defaults: UserDefaults = .standard) -> ProcessingParameters? {
 ```
@@ -3198,9 +3297,13 @@ public let isChromaEnabled: Bool
 public let whitePointLevel: Double
 public let isWhitePointEnabled: Bool
 ⋮----
+public let isWhiteLevelSet: Bool
+⋮----
 let isCalibrated: Bool
 ⋮----
 let automaticGains: WhiteBalanceGains?
+⋮----
+let whitePatch: WhitePatch?
 ⋮----
 init(
 ⋮----

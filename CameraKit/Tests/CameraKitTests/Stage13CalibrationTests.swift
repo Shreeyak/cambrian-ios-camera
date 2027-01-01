@@ -21,11 +21,11 @@ struct Stage13CalibrationTests {
         }
     }
 
-    @Test("calibrateBlack throws .notOpen pre-open")
+    @Test("calibrateBlackPatch throws .notOpen pre-open")
     func calibrateBPThrowsNotOpenBeforeOpen() async {
         let engine = CameraEngine(initialPhase: .active)
         await #expect(throws: EngineError.self) {
-            _ = try await engine.calibrateBlack()
+            _ = try await engine.calibrateBlackPatch(at: CGPoint(x: 0.5, y: 0.5))
         }
     }
 }
@@ -348,6 +348,44 @@ struct WhiteCalibrationTests {
         }
     }
 
+    @Test("black recomputes the white factors without a new tap", .timeLimit(.minutes(1)))
+    func blackRecomputesWhite() async throws {
+        let scene = OSAllocatedUnfairLock(initialState: Scene())
+        try await withSimulatedCamera(scene) { engine, _ in
+            let white = try await calibrate(engine, at: CGPoint(x: 0.2, y: 0.5))
+            let before = try #require(await engine.currentProcessingParametersSnapshot())
+
+            guard case .refused(let refusal) = try await engine.calibrateBlackPatch(at: CGPoint(x: 0.2, y: 0.5)) else {
+                Issue.record("a lit patch was taken for black")
+                return
+            }
+            #expect(refusal.code == .tooBright)
+            #expect(await engine.currentProcessingParametersSnapshot() == before)
+
+            scene.withLock { $0.light = 0.01 }
+            try await Task.sleep(for: .milliseconds(100))
+            let dark = try await engine.calibrateBlackPatch(at: CGPoint(x: 0.2, y: 0.5))
+            guard case .calibrated(let black) = dark else {
+                Issue.record("a dark patch was refused")
+                return
+            }
+            let with = try #require(await engine.currentProcessingParametersSnapshot())
+            #expect(with.blackPointEnabled && with.blackLevel > 0)
+            #expect(black.whiteLevel == with.whitePointLevel && black.whiteChroma.r == with.wbChromaR)
+            #expect(with.whitePointLevel > white.level)
+
+            await engine.clearBlackBalance()
+            let level = try #require(await engine.currentProcessingParametersSnapshot())
+            #expect(level.blackLevel == with.blackLevel && level.blackBalance == RgbSample(r: 0, g: 0, b: 0))
+
+            await engine.clearBlackPoint()
+            let cleared = try #require(await engine.currentProcessingParametersSnapshot())
+            #expect(!cleared.blackPointEnabled)
+            #expect(abs(cleared.wbChromaR - before.wbChromaR) < 1e-9)
+            #expect(abs(cleared.whitePointLevel - before.whitePointLevel) < 1e-9)
+        }
+    }
+
     // MARK: Restoring
 
     @Test("during a restore, no other call reads or writes the white balance", .timeLimit(.minutes(1)))
@@ -364,7 +402,7 @@ struct WhiteCalibrationTests {
             while !scene.withLock({ $0.isConfirming }) { try await Task.sleep(for: .milliseconds(1)) }
             let calls: [(String, () async throws -> Void)] = [
                 ("calibrateWhitePatch", { _ = try await engine.calibrateWhitePatch(at: CGPoint(x: 0.5, y: 0.5)) }),
-                ("calibrateBlack", { _ = try await engine.calibrateBlack() }),
+                ("calibrateBlackPatch", { _ = try await engine.calibrateBlackPatch(at: CGPoint(x: 0.5, y: 0.5)) }),
                 ("snapshot", { _ = try await engine.whiteBalanceSnapshot() }),
                 ("restore", { try await engine.restoreWhiteBalance(state) }),
                 ("updateSettings", { try await engine.updateSettings(CameraSettings(wbMode: .auto)) }),
@@ -401,7 +439,7 @@ struct WhiteCalibrationTests {
             }
             try await engine.restoreWhiteBalance(snapshot(isCalibrated: true))
             // Another processing value must not take the calibration away.
-            var other = leveled
+            var other = try #require(await engine.currentProcessingParametersSnapshot())
             other.brightness = 0.1
             await engine.setProcessingParams(other)
             await engine.disableWhiteBalance()

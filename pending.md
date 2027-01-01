@@ -20,11 +20,7 @@ uniformly dark field"). Today **nothing** in CameraKit conforms to
 in Flutter only a handful of `EngineError` cases get hardcoded messages and the
 rest fall through to `unknownError` + the raw enum-case name.
 
-**Why deferred.** The §4.4 black-balance clean break only does the *mandatory*
-slice: it adds a targeted `asPigeonError()` mapping for the new
-`EngineError.blackPointCalibrationFailed(reason:)` (without it the Flutter Swift
-adapter won't compile) and a `calibrationFailed` Pigeon code. The comprehensive
-pass over every error type is its own change.
+**Why deferred.** The comprehensive pass over every error type is its own change.
 
 **Acceptance bar.**
 - Every case of the five error enums returns a meaningful `errorDescription`.
