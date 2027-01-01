@@ -444,3 +444,10 @@ Removed: `calibrateBlack()`, `BlackPointDebug`, `BlackPointChannelStats`,
 `EngineError.blackPointCalibrationFailed`, `CameraEngine.calibrationPatchSizePx` (use
 `CalibrationSample.region(around:in:)`), `CalibrationCompute.blackPointDebug` and
 `blackPointOffsets`, and in Dart `CameraErrorCode.calibrationFailed`.
+
+---
+
+## 10. Changes in v3.1.1
+
+Stills play no shutter sound where the iPad allows silence
+(`isShutterSoundSuppressionSupported`). No code has to change.

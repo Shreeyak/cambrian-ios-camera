@@ -2969,13 +2969,16 @@ let metadata = buildImageProperties(
 ```swift
 final class StillPhotoCapture: NSObject, AVCapturePhotoCaptureDelegate, @unchecked Sendable {
 ⋮----
-static func makeSettings(quality: PhotoQualityPrioritization) -> AVCapturePhotoSettings {
+static func makeSettings(
+⋮----
 let fmt = kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
 let s = AVCapturePhotoSettings(
 ⋮----
 private var continuation: CheckedContinuation<CVPixelBuffer, Error>?
 ⋮----
 func capture(
+⋮----
+let settings = Self.makeSettings(
 ⋮----
 func photoOutput(
 ⋮----
