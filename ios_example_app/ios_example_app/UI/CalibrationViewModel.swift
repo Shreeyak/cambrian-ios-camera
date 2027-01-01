@@ -155,13 +155,11 @@ final class CalibrationViewModel {
         self.whitePointEnabled = snap.whitePointEnabled
         self.wbChromaEnabled = snap.wbChromaEnabled
         self.blackPointEnabled = snap.blackPointEnabled
-        self.wbCalibrated =
-            snap.wbChromaR != 1.0 || snap.wbChromaG != 1.0 || snap.wbChromaB != 1.0
-        self.whiteLevelCalibrated = snap.whitePointLevel != 1.0
-        self.blackPointCalibrated =
-            snap.blackPointR != 0 || snap.blackPointG != 0 || snap.blackPointB != 0
-        self.blackLevelCalibrated = snap.blackLevel != 0
-        self.blackBalanceCalibrated = snap.blackBalance != RgbSample(r: 0, g: 0, b: 0)
+        self.wbCalibrated = snap.isWhiteBalanceSet
+        self.whiteLevelCalibrated = snap.isWhiteLevelSet
+        self.blackPointCalibrated = snap.isBlackLevelSet || snap.isBlackBalanceSet
+        self.blackLevelCalibrated = snap.isBlackLevelSet
+        self.blackBalanceCalibrated = snap.isBlackBalanceSet
         self.processingVM.refreshFromEngineSnapshot(snap)
     }
 

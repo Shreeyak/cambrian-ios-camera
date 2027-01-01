@@ -793,7 +793,8 @@ data class BlackCalibrationResult (
 
 /**
  * The calibration values that are stored now. The black values are in linear
- * light, and 0 means none; a white factor of 1 means none.
+ * light. The `is…Set` fields say which of them are set: a calibration can
+ * measure a black of 0 and white factors of 1.
  *
  * Generated class from Pigeon that represents data sent in messages.
  */
@@ -801,7 +802,11 @@ data class CalibrationValues (
   val blackLevel: Double,
   val blackBalance: RgbSample,
   val whiteChroma: RgbSample,
-  val whiteLevel: Double
+  val whiteLevel: Double,
+  val isBlackLevelSet: Boolean,
+  val isBlackBalanceSet: Boolean,
+  val isWhiteBalanceSet: Boolean,
+  val isWhiteLevelSet: Boolean
 )
  {
   companion object {
@@ -810,7 +815,11 @@ data class CalibrationValues (
       val blackBalance = pigeonVar_list[1] as RgbSample
       val whiteChroma = pigeonVar_list[2] as RgbSample
       val whiteLevel = pigeonVar_list[3] as Double
-      return CalibrationValues(blackLevel, blackBalance, whiteChroma, whiteLevel)
+      val isBlackLevelSet = pigeonVar_list[4] as Boolean
+      val isBlackBalanceSet = pigeonVar_list[5] as Boolean
+      val isWhiteBalanceSet = pigeonVar_list[6] as Boolean
+      val isWhiteLevelSet = pigeonVar_list[7] as Boolean
+      return CalibrationValues(blackLevel, blackBalance, whiteChroma, whiteLevel, isBlackLevelSet, isBlackBalanceSet, isWhiteBalanceSet, isWhiteLevelSet)
     }
   }
   fun toList(): List<Any?> {
@@ -819,6 +828,10 @@ data class CalibrationValues (
       blackBalance,
       whiteChroma,
       whiteLevel,
+      isBlackLevelSet,
+      isBlackBalanceSet,
+      isWhiteBalanceSet,
+      isWhiteLevelSet,
     )
   }
 }

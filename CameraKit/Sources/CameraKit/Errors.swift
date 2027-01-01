@@ -92,8 +92,8 @@ public enum EngineError: Error, Sendable {
     /// software residual can't sit on moving hardware gains). Run
     /// `calibrateWhitePatch(at:)` first.
     case whiteBalanceNotCalibrated
-    /// `enableBlackPoint()` was called without a stored black (the
-    /// stored offsets are all 0). Run `calibrateBlackPatch(at:)` first.
+    /// `enableBlackPoint()` was called while neither a black level nor a black
+    /// balance is set. Run `calibrateBlackPatch(at:)` first.
     case blackPointNotCalibrated
 }
 

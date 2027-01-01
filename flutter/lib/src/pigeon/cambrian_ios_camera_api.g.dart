@@ -871,13 +871,18 @@ class BlackCalibrationResult {
 }
 
 /// The calibration values that are stored now. The black values are in linear
-/// light, and 0 means none; a white factor of 1 means none.
+/// light. The `is…Set` fields say which of them are set: a calibration can
+/// measure a black of 0 and white factors of 1.
 class CalibrationValues {
   CalibrationValues({
     required this.blackLevel,
     required this.blackBalance,
     required this.whiteChroma,
     required this.whiteLevel,
+    required this.isBlackLevelSet,
+    required this.isBlackBalanceSet,
+    required this.isWhiteBalanceSet,
+    required this.isWhiteLevelSet,
   });
 
   double blackLevel;
@@ -888,12 +893,24 @@ class CalibrationValues {
 
   double whiteLevel;
 
+  bool isBlackLevelSet;
+
+  bool isBlackBalanceSet;
+
+  bool isWhiteBalanceSet;
+
+  bool isWhiteLevelSet;
+
   Object encode() {
     return <Object?>[
       blackLevel,
       blackBalance,
       whiteChroma,
       whiteLevel,
+      isBlackLevelSet,
+      isBlackBalanceSet,
+      isWhiteBalanceSet,
+      isWhiteLevelSet,
     ];
   }
 
@@ -904,6 +921,10 @@ class CalibrationValues {
       blackBalance: result[1]! as RgbSample,
       whiteChroma: result[2]! as RgbSample,
       whiteLevel: result[3]! as double,
+      isBlackLevelSet: result[4]! as bool,
+      isBlackBalanceSet: result[5]! as bool,
+      isWhiteBalanceSet: result[6]! as bool,
+      isWhiteLevelSet: result[7]! as bool,
     );
   }
 }

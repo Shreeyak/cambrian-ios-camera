@@ -36,7 +36,7 @@ static let identity: ProcessingParameters
 var blackBalance: RgbSample { get }
 ```
 
-The black balance: what each channel's black has above `blackLevel`. All 0 means none. `CameraEngine.clearBlackBalance()` removes it and keeps `blackLevel`.
+The black balance: what each channel's black has above `blackLevel`. `CameraEngine.clearBlackBalance()` removes it and keeps `blackLevel`.
 
 ### blackLevel
 
@@ -44,7 +44,7 @@ The black balance: what each channel's black has above `blackLevel`. All 0 means
 var blackLevel: Double { get }
 ```
 
-The black level: the part of the black that all channels share, the smallest of the three. 0 means none. `CameraEngine.clearBlackLevel()` removes it and keeps `blackBalance`.
+The black level: the part of the black that all channels share, the smallest of the three. `CameraEngine.clearBlackLevel()` removes it and keeps `blackBalance`.
 
 ### blackPointB
 
@@ -91,6 +91,38 @@ Contrast adjustment in `[-1, 1]`, `0.0` = identity. Linear scale around the 0.5 
 ```swift
 var gamma: Double
 ```
+
+### isBlackBalanceSet
+
+```swift
+var isBlackBalanceSet: Bool { get }
+```
+
+Whether a black balance is set, which a calibration can measure as 0 in every channel.
+
+### isBlackLevelSet
+
+```swift
+var isBlackLevelSet: Bool { get }
+```
+
+Whether a black level is set, which a calibration can measure as 0.
+
+### isWhiteBalanceSet
+
+```swift
+var isWhiteBalanceSet: Bool { get }
+```
+
+Whether colour-cast factors are set, which a calibration can measure as 1.
+
+### isWhiteLevelSet
+
+```swift
+var isWhiteLevelSet: Bool { get }
+```
+
+Whether a white level is set, which a calibration can measure as 1.
 
 ### saturation
 

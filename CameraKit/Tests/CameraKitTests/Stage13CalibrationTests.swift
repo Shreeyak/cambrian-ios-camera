@@ -439,7 +439,7 @@ struct WhiteCalibrationTests {
             }
             try await engine.restoreWhiteBalance(snapshot(isCalibrated: true))
             // Another processing value must not take the calibration away.
-            var other = leveled
+            var other = try #require(await engine.currentProcessingParametersSnapshot())
             other.brightness = 0.1
             await engine.setProcessingParams(other)
             await engine.disableWhiteBalance()

@@ -838,7 +838,8 @@ struct BlackCalibrationResult {
 }
 
 /// The calibration values that are stored now. The black values are in linear
-/// light, and 0 means none; a white factor of 1 means none.
+/// light. The `is…Set` fields say which of them are set: a calibration can
+/// measure a black of 0 and white factors of 1.
 ///
 /// Generated class from Pigeon that represents data sent in messages.
 struct CalibrationValues {
@@ -846,6 +847,10 @@ struct CalibrationValues {
   var blackBalance: RgbSample
   var whiteChroma: RgbSample
   var whiteLevel: Double
+  var isBlackLevelSet: Bool
+  var isBlackBalanceSet: Bool
+  var isWhiteBalanceSet: Bool
+  var isWhiteLevelSet: Bool
 
 
   // swift-format-ignore: AlwaysUseLowerCamelCase
@@ -854,12 +859,20 @@ struct CalibrationValues {
     let blackBalance = pigeonVar_list[1] as! RgbSample
     let whiteChroma = pigeonVar_list[2] as! RgbSample
     let whiteLevel = pigeonVar_list[3] as! Double
+    let isBlackLevelSet = pigeonVar_list[4] as! Bool
+    let isBlackBalanceSet = pigeonVar_list[5] as! Bool
+    let isWhiteBalanceSet = pigeonVar_list[6] as! Bool
+    let isWhiteLevelSet = pigeonVar_list[7] as! Bool
 
     return CalibrationValues(
       blackLevel: blackLevel,
       blackBalance: blackBalance,
       whiteChroma: whiteChroma,
-      whiteLevel: whiteLevel
+      whiteLevel: whiteLevel,
+      isBlackLevelSet: isBlackLevelSet,
+      isBlackBalanceSet: isBlackBalanceSet,
+      isWhiteBalanceSet: isWhiteBalanceSet,
+      isWhiteLevelSet: isWhiteLevelSet
     )
   }
   func toList() -> [Any?] {
@@ -868,6 +881,10 @@ struct CalibrationValues {
       blackBalance,
       whiteChroma,
       whiteLevel,
+      isBlackLevelSet,
+      isBlackBalanceSet,
+      isWhiteBalanceSet,
+      isWhiteLevelSet,
     ]
   }
 }

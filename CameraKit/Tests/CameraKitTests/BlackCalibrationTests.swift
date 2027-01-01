@@ -147,3 +147,119 @@ struct BlackCalibrationTests {
         #expect(patch.applied(to: black) == black)
     }
 }
+
+/// What is set after a calibration, a clear and a reset, on an engine that is not open.
+///
+/// The engine reads and writes the app's stored processing parameters, so the suite takes the
+/// camera lock and puts the stored value back.
+@Suite("Calibration state", .serialized, .usesCamera)
+struct CalibrationStateTests {
+    private let none = RgbSample(r: 0, g: 0, b: 0)
+
+    /// A patch of glass, and the parameters that a white calibration on it stores.
+    private func white(spot: Double) -> (ProcessingParameters, WhitePatch) {
+        let sample = RgbSample(r: spot, g: spot, b: spot)
+        let chroma = WhiteBalanceSearch.chroma(for: sample, above: none)
+        let peak = WhiteLevelSearch.luma(of: sample, above: none, times: chroma)
+        var params = ProcessingParameters.identity
+        params.whitePointEnabled = true
+        params.whitePointLevel = WhiteLevelSearch.level(lifting: peak)
+        params.whiteBalanceMarked = true
+        params.whiteLevelMarked = true
+        return (params, WhitePatch(spot: sample, peak: peak, black: none, chroma: chroma))
+    }
+
+    private func withStored(
+        _ params: ProcessingParameters, _ patch: WhitePatch?,
+        _ body: (CameraEngine) async throws -> Void
+    ) async throws {
+        let saved = SettingsPersistence.loadStoredProcessing()
+        defer {
+            SettingsPersistence.saveProcessing(saved?.parameters ?? .identity, whitePatch: saved?.whitePatch)
+        }
+        SettingsPersistence.saveProcessing(params, whitePatch: patch)
+        try await body(CameraEngine(initialPhase: .active))
+    }
+
+    private func black(_ value: Double, over params: ProcessingParameters) -> ProcessingParameters {
+        var next = params
+        (next.blackPointR, next.blackPointG, next.blackPointB) = (value, value, value)
+        next.blackPointEnabled = true
+        next.blackLevelMarked = true
+        next.blackBalanceMarked = true
+        return next
+    }
+
+    @Test("the parameters and the white patch are stored and read as one value")
+    func storedTogether() throws {
+        let name = "CameraKitTests.CalibrationState.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let (params, patch) = white(spot: 0.6)
+
+        SettingsPersistence.saveProcessing(params, whitePatch: patch, defaults: defaults)
+        let stored = try #require(SettingsPersistence.loadStoredProcessing(defaults: defaults))
+        #expect(stored.parameters == params && stored.whitePatch == patch)
+        #expect(SettingsPersistence.loadProcessing(defaults: defaults) == params)
+
+        SettingsPersistence.saveProcessing(params, defaults: defaults)
+        #expect(SettingsPersistence.loadStoredProcessing(defaults: defaults)?.whitePatch == nil)
+    }
+
+    @Test("a black follows the stored patch after a relaunch")
+    func patchSurvivesRelaunch() async throws {
+        let (params, patch) = white(spot: 0.6)
+        try await withStored(params, patch) { engine in
+            await engine.setProcessingParams(black(0.02, over: params))
+            let now = try #require(await engine.currentProcessingParametersSnapshot())
+            #expect(now.whitePointLevel > params.whitePointLevel)
+            #expect(SettingsPersistence.loadStoredProcessing()?.whitePatch == patch)
+        }
+    }
+
+    @Test("a white level of 1 stays set when a black changes it")
+    func levelOfOneStaysSet() async throws {
+        let (params, patch) = white(spot: 201.0 / 255)
+        #expect(params.whitePointLevel == 1 && params.isWhiteLevelSet && params.isWhiteBalanceSet)
+        try await withStored(params, patch) { engine in
+            try await engine.enableWhitePoint()
+            await engine.setProcessingParams(black(0.05, over: params))
+            let now = try #require(await engine.currentProcessingParametersSnapshot())
+            #expect(now.whitePointLevel > 1 && now.isWhiteLevelSet)
+        }
+    }
+
+    @Test("black does not bring back a white level of 1 that was cleared or reset", arguments: [true, false])
+    func clearedLevelStaysOff(byReset: Bool) async throws {
+        let (params, patch) = white(spot: 203.0 / 255)
+        try await withStored(params, patch) { engine in
+            if byReset {
+                await engine.setProcessingParams(.identity)
+            } else {
+                try await engine.clearWhiteLevel()
+            }
+            let cleared = try #require(await engine.currentProcessingParametersSnapshot())
+            #expect(!cleared.isWhiteLevelSet)
+            await engine.setProcessingParams(black(0.05, over: cleared))
+            let now = try #require(await engine.currentProcessingParametersSnapshot())
+            #expect(now.whitePointLevel == 1 && !now.isWhiteLevelSet)
+            #expect(SettingsPersistence.loadStoredProcessing()?.whitePatch?.followsLevel == false)
+            await #expect(throws: EngineError.self) { try await engine.enableWhitePoint() }
+        }
+    }
+
+    @Test("an all-zero black is set, can be enabled, and each half clears on its own")
+    func zeroBlackIsSet() async throws {
+        try await withStored(black(0, over: .identity), nil) { engine in
+            await engine.disableBlackPoint()
+            try await engine.enableBlackPoint()
+            await engine.clearBlackLevel()
+            var now = try #require(await engine.currentProcessingParametersSnapshot())
+            #expect(!now.isBlackLevelSet && now.isBlackBalanceSet && now.blackPointEnabled)
+            await engine.clearBlackBalance()
+            now = try #require(await engine.currentProcessingParametersSnapshot())
+            #expect(!now.isBlackLevelSet && !now.isBlackBalanceSet && !now.blackPointEnabled)
+            await #expect(throws: EngineError.self) { try await engine.enableBlackPoint() }
+        }
+    }
+}

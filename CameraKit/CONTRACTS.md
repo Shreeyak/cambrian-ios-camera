@@ -356,11 +356,11 @@ private var isResettingWhiteBalance = false
 ⋮----
 private var isWhiteBalanceBusy: Bool { calibrationTask != nil || isResettingWhiteBalance }
 ⋮----
-private var isWhiteBalanceCalibrated = false
+private var whitePatch: WhitePatch?
 ⋮----
-private var whitePatch: WhitePatch? {
+private var processingInForce: ProcessingParameters {
 ⋮----
-let toSave = whitePatch
+private var whitePatchInForce: WhitePatch? {
 ⋮----
 private var automaticWhiteBalanceGains: WhiteBalanceGains?
 private nonisolated let frameResultContinuationBox =
@@ -623,10 +623,11 @@ public nonisolated func currentPixelBuffer(stream: StreamId) -> CVPixelBuffer? {
 public nonisolated func lockedPixels(stream: StreamId) -> PixelHandle? {
 ⋮----
 public func setProcessingParams(_ params: ProcessingParameters) async {
-let previous = currentProcessing ?? .identity
-var params = params
+let previous = processingInForce
+var patch = whitePatchInForce
 ⋮----
-let toSave = params
+private func putInForce(_ params: ProcessingParameters, patch: WhitePatch?) {
+var params = params
 ⋮----
 private func validateCropRegion(_ rect: Rect, captureSize: Size) throws {
 ⋮----
@@ -760,7 +761,7 @@ private func keepWhite(_ calibration: WhiteCalibration, of patch: WhitePatch) as
 ⋮----
 var manual = CameraSettings()
 ⋮----
-var processing = currentProcessing ?? .identity
+var processing = processingInForce
 ⋮----
 private struct EarlierWhiteBalance {
 let state: WhiteBalanceSnapshot
@@ -785,10 +786,10 @@ public func whiteBalanceSnapshot() async throws -> WhiteBalanceSnapshot {
 ⋮----
 private func currentWhiteBalance() async throws -> WhiteBalanceSnapshot {
 ⋮----
-let processing = currentProcessing ?? .identity
-let isCalibrated = isWhiteBalanceCalibrated
+let processing = processingInForce
+let isCalibrated = processing.isWhiteBalanceSet
 let automatic = automaticWhiteBalanceGains
-let patch = whitePatch
+let patch = whitePatchInForce
 ⋮----
 let maxGain = await device.maxWhiteBalanceGain
 func supported(_ gain: Double) -> Float { min(maxGain, max(1, Float(gain))) }
@@ -798,8 +799,8 @@ public func restoreWhiteBalance(_ state: WhiteBalanceSnapshot) async throws {
 private func applyWhiteBalance(_ state: WhiteBalanceSnapshot) async throws {
 var settings = CameraSettings()
 ⋮----
-private func applyWhiteBalanceProcessing(_ state: WhiteBalanceSnapshot) async {
-var next = state.applied(to: currentProcessing ?? .identity)
+private func applyWhiteBalanceProcessing(_ state: WhiteBalanceSnapshot) {
+var next = state.applied(to: processingInForce)
 ⋮----
 public func calibrateBlackPatch(at samplePoint: CGPoint) async throws -> BlackCalibrationResult {
 ⋮----
@@ -815,7 +816,7 @@ let found = try search.result()
 ⋮----
 let black = RgbSample(
 ⋮----
-var next = currentProcessing ?? .identity
+var next = processingInForce
 ⋮----
 let kept = currentProcessing ?? next
 ⋮----
@@ -835,19 +836,17 @@ public func clearWhiteLevel() async throws {
 ⋮----
 public func enableBlackPoint() async throws {
 ⋮----
-var next = p
-⋮----
 public func disableBlackPoint() async {
 ⋮----
 public func clearBlackPoint() async {
 ⋮----
 public func clearBlackBalance() async {
-let level = (currentProcessing ?? .identity).blackLevel
+let current = processingInForce
+let level = current.blackLevel
 ⋮----
 public func clearBlackLevel() async {
-let balance = (currentProcessing ?? .identity).blackBalance
 ⋮----
-private func keepBlack(_ red: Double, _ green: Double, _ blue: Double) async {
+private func keepBlack(_ black: RgbSample, levelSet: Bool, balanceSet: Bool) async {
 ⋮----
 public nonisolated func getPersistedProcessingParameters() -> ProcessingParameters? {
 ⋮----
@@ -1469,9 +1468,22 @@ public var wbChromaEnabled: Bool
 public var whitePointLevel: Double
 public var whitePointEnabled: Bool
 ⋮----
+var whiteBalanceMarked = false
+var whiteLevelMarked = false
+var blackLevelMarked = false
+var blackBalanceMarked = false
+⋮----
+public var isWhiteBalanceSet: Bool { whiteBalanceMarked || hasColourCastFactors }
+⋮----
+public var isWhiteLevelSet: Bool { whiteLevelMarked || whitePointLevel != 1 }
+⋮----
+public var isBlackLevelSet: Bool { blackLevelMarked || blackLevel != 0 }
+⋮----
+public var isBlackBalanceSet: Bool {
+⋮----
 public static let identity = ProcessingParameters()
 ⋮----
-var hasColourCastFactors: Bool {
+private var hasColourCastFactors: Bool {
 ⋮----
 private enum CodingKeys: String, CodingKey {
 ⋮----
@@ -2889,13 +2901,27 @@ static func load(defaults: UserDefaults = .standard) -> CameraSettings? {
 ⋮----
 static let processingKey = "CameraKit.ProcessingParameters.v2"
 ⋮----
+struct StoredProcessing: Codable {
+var parameters: ProcessingParameters
+var whitePatch: WhitePatch?
+⋮----
+private enum CodingKeys: String, CodingKey { case whitePatch }
+⋮----
+init(parameters: ProcessingParameters, whitePatch: WhitePatch?) {
+⋮----
+init(from decoder: any Decoder) throws {
+⋮----
+let c = try decoder.container(keyedBy: CodingKeys.self)
+⋮----
+func encode(to encoder: any Encoder) throws {
+⋮----
+var c = encoder.container(keyedBy: CodingKeys.self)
+⋮----
 static func saveProcessing(
 ⋮----
-static let whitePatchKey = "CameraKit.WhitePatch"
+let stored = StoredProcessing(parameters: params, whitePatch: whitePatch)
 ⋮----
-static func saveWhitePatch(_ patch: WhitePatch?, defaults: UserDefaults = .standard) {
-⋮----
-static func loadWhitePatch(defaults: UserDefaults = .standard) -> WhitePatch? {
+static func loadStoredProcessing(defaults: UserDefaults = .standard) -> StoredProcessing? {
 ⋮----
 static func loadProcessing(defaults: UserDefaults = .standard) -> ProcessingParameters? {
 ```
@@ -3270,6 +3296,8 @@ public let isChromaEnabled: Bool
 ⋮----
 public let whitePointLevel: Double
 public let isWhitePointEnabled: Bool
+⋮----
+public let isWhiteLevelSet: Bool
 ⋮----
 let isCalibrated: Bool
 ⋮----

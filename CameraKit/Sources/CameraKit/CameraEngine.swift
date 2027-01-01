@@ -96,19 +96,17 @@ public actor CameraEngine {
     private var isResettingWhiteBalance = false
     /// True while a calibration, a restore or a clear writes the white balance, so that no other call may.
     private var isWhiteBalanceBusy: Bool { calibrationTask != nil || isResettingWhiteBalance }
-    /// True when the stored colour-cast factors and white level come from a calibration.
-    ///
-    /// The factors alone do not tell: a sample with three equal channels gives exactly 1.
-    private var isWhiteBalanceCalibrated = false
     /// What the last white calibration measured, from which its factors follow when the black changes.
     ///
-    /// It is stored with the processing parameters, and `open()` brings both back.
-    private var whitePatch: WhitePatch? {
-        didSet {
-            guard whitePatch != oldValue else { return }
-            let toSave = whitePatch
-            Task.detached { SettingsPersistence.saveWhitePatch(toSave) }
-        }
+    /// It is stored with the processing parameters, in one value. Only `putInForce` writes it.
+    private var whitePatch: WhitePatch?
+    /// The processing parameters in force, and before the first change those that are stored.
+    private var processingInForce: ProcessingParameters {
+        currentProcessing ?? SettingsPersistence.loadProcessing() ?? .identity
+    }
+    /// The white patch that belongs to `processingInForce`.
+    private var whitePatchInForce: WhitePatch? {
+        currentProcessing == nil ? SettingsPersistence.loadStoredProcessing()?.whitePatch : whitePatch
     }
     /// The automatic white balance gains held before the first calibration.
     ///
@@ -618,8 +616,6 @@ public actor CameraEngine {
             let effectiveWB = currentSettings?.wbMode ?? .auto
             await self.setProcessingParams(
                 Self.gateWBNormalization(persistedProcessing, wbMode: effectiveWB))
-            // After the parameters, which would otherwise count as set by the caller.
-            whitePatch = whitePatch ?? SettingsPersistence.loadWhitePatch()
         }
 
         // Mirror the resolved open-time crop (explicit rect or the on-open default)
@@ -1532,33 +1528,41 @@ public actor CameraEngine {
     /// The parameters stay in effect across `setCropRegion`, `setCropEnabled` and
     /// `setResolution`.
     public func setProcessingParams(_ params: ProcessingParameters) async {
-        let previous = currentProcessing ?? .identity
+        let previous = processingInForce
+        var patch = whitePatchInForce
+        // A white factor that the caller sets, resets or clears no longer follows the patch.
+        if (params.wbChromaR, params.wbChromaG, params.wbChromaB)
+            != (previous.wbChromaR, previous.wbChromaG, previous.wbChromaB)
+            || previous.isWhiteBalanceSet && !params.isWhiteBalanceSet
+        {
+            patch?.followsChroma = false
+        }
+        if params.whitePointLevel != previous.whitePointLevel
+            || previous.isWhiteLevelSet && !params.isWhiteLevelSet
+        {
+            patch?.followsLevel = false
+        }
+        putInForce(params, patch: patch)
+    }
+
+    /// Makes `params` and `patch` the processing in force, and stores them.
+    ///
+    /// When the black changes, the factors that follow `patch` are worked out again.
+    private func putInForce(_ params: ProcessingParameters, patch: WhitePatch?) {
         var params = params
-        if var patch = whitePatch {
-            // A white factor that the caller sets no longer follows the patch.
-            if (params.wbChromaR, params.wbChromaG, params.wbChromaB)
-                != (previous.wbChromaR, previous.wbChromaG, previous.wbChromaB)
-            {
-                patch.followsChroma = false
-            }
-            if params.whitePointLevel != previous.whitePointLevel { patch.followsLevel = false }
-            if params.effectiveBlack != previous.effectiveBlack { params = patch.applied(to: params) }
-            whitePatch = patch
+        if let patch, params.effectiveBlack != processingInForce.effectiveBlack {
+            params = patch.applied(to: params)
         }
         // Route through the mutex so the delivery-queue snapshot in encode() is always coherent.
         metalPipeline?.uniforms.withLock { storage in
             storage.color = ColorUniform(params)
         }
-        // An app may pass back what a calibration stored, whole or with another field
-        // changed, or factors that it kept from an earlier session.
-        isWhiteBalanceCalibrated =
-            params.hasColourCastFactors
-            || (isWhiteBalanceCalibrated && !previous.hasColourCastFactors)
         // Mirror for `currentProcessingParametersSnapshot()` (Phase-2 §2b).
         currentProcessing = params
-        // Persist on every successful update (07-settings.md §Write path).
-        let toSave = params
-        Task.detached { SettingsPersistence.saveProcessing(toSave) }
+        whitePatch = patch
+        // Persist on every successful update (07-settings.md §Write path), on the actor so
+        // that an older write never lands after a newer one.
+        SettingsPersistence.saveProcessing(params, whitePatch: patch)
     }
 
     /// Validates a P2a true-crop rect against the active capture-resolution
@@ -2216,7 +2220,9 @@ public actor CameraEngine {
         manual.setWhiteBalance(calibration.gains)
         try await _updateSettingsBypassingCalibrationGuard(manual)
         try Task.checkCancellation()
-        var processing = currentProcessing ?? .identity
+        var processing = processingInForce
+        processing.whiteBalanceMarked = true
+        processing.whiteLevelMarked = true
         processing.wbChromaR = calibration.chroma.r
         processing.wbChromaG = calibration.chroma.g
         processing.wbChromaB = calibration.chroma.b
@@ -2224,9 +2230,7 @@ public actor CameraEngine {
         processing.whitePointLevel = calibration.level
         processing.whitePointEnabled = true
         // The app can have changed the black while the patch was measured.
-        await setProcessingParams(patch.applied(to: processing))
-        whitePatch = patch
-        isWhiteBalanceCalibrated = true
+        putInForce(patch.applied(to: processing), patch: patch)
     }
 
     /// What a calibration that is refused, cancelled or fails has to bring back.
@@ -2267,7 +2271,7 @@ public actor CameraEngine {
             if earlier.state.gains == nil { _ = try await lockGains(earlier.gains) }
             try await applyWhiteBalance(earlier.state)
         } catch {
-            await applyWhiteBalanceProcessing(earlier.state)
+            applyWhiteBalanceProcessing(earlier.state)
         }
     }
 
@@ -2293,10 +2297,10 @@ public actor CameraEngine {
 
     private func currentWhiteBalance() async throws -> WhiteBalanceSnapshot {
         guard let device = cameraSession?.device else { throw EngineError.notOpen }
-        let processing = currentProcessing ?? .identity
-        let isCalibrated = isWhiteBalanceCalibrated
+        let processing = processingInForce
+        let isCalibrated = processing.isWhiteBalanceSet
         let automatic = automaticWhiteBalanceGains
-        let patch = whitePatch
+        let patch = whitePatchInForce
         guard isWhiteBalanceLocked else {
             return WhiteBalanceSnapshot(
                 gains: nil, processing: processing, isCalibrated: isCalibrated, automaticGains: automatic,
@@ -2349,17 +2353,15 @@ public actor CameraEngine {
         // meet frames of the other calibration.
         if let gains = state.gains { _ = try await lockGains(gains) }
         try await _updateSettingsBypassingCalibrationGuard(settings)
-        await applyWhiteBalanceProcessing(state)
+        applyWhiteBalanceProcessing(state)
     }
 
     /// The software half of a white balance: the colour-cast correction and the white point.
-    private func applyWhiteBalanceProcessing(_ state: WhiteBalanceSnapshot) async {
-        var next = state.applied(to: currentProcessing ?? .identity)
+    private func applyWhiteBalanceProcessing(_ state: WhiteBalanceSnapshot) {
+        var next = state.applied(to: processingInForce)
         // The black can have changed since the snapshot was read.
         if let patch = state.whitePatch { next = patch.applied(to: next) }
-        await setProcessingParams(next)
-        whitePatch = state.whitePatch
-        isWhiteBalanceCalibrated = state.isCalibrated
+        putInForce(next, patch: state.whitePatch)
         automaticWhiteBalanceGains = state.automaticGains
     }
 
@@ -2434,7 +2436,9 @@ public actor CameraEngine {
         try Task.checkCancellation()
         let black = RgbSample(
             r: Double(found.red) / 255, g: Double(found.green) / 255, b: Double(found.blue) / 255)
-        var next = currentProcessing ?? .identity
+        var next = processingInForce
+        next.blackLevelMarked = true
+        next.blackBalanceMarked = true
         next.blackPointR = CalibrationCompute.srgbToLinear(black.r)
         next.blackPointG = CalibrationCompute.srgbToLinear(black.g)
         next.blackPointB = CalibrationCompute.srgbToLinear(black.b)
@@ -2476,10 +2480,10 @@ public actor CameraEngine {
     /// calibrated, or if white balance is in auto (a software residual can't sit on
     /// continuously-moving hardware gains).
     public func enableWhiteBalance() async throws {
-        guard isWhiteBalanceCalibrated, isWhiteBalanceLocked else {
+        var next = processingInForce
+        guard next.isWhiteBalanceSet, isWhiteBalanceLocked else {
             throw EngineError.whiteBalanceNotCalibrated
         }
-        var next = currentProcessing ?? .identity
         next.wbChromaEnabled = true
         await setProcessingParams(next)
     }
@@ -2488,25 +2492,24 @@ public actor CameraEngine {
     ///
     /// The white level and the hardware white balance are not changed.
     public func disableWhiteBalance() async {
-        var next = currentProcessing ?? .identity
+        var next = processingInForce
         next.wbChromaEnabled = false
         await setProcessingParams(next)
     }
 
     /// Enables the stored white level.
     ///
-    /// Throws `EngineError.whiteBalanceNotCalibrated` when the stored level is 1, which is none.
+    /// Throws `EngineError.whiteBalanceNotCalibrated` when no white level is set.
     public func enableWhitePoint() async throws {
-        guard var next = currentProcessing, next.whitePointLevel != 1 else {
-            throw EngineError.whiteBalanceNotCalibrated
-        }
+        var next = processingInForce
+        guard next.isWhiteLevelSet else { throw EngineError.whiteBalanceNotCalibrated }
         next.whitePointEnabled = true
         await setProcessingParams(next)
     }
 
     /// Disables the white level and keeps it.
     public func disableWhitePoint() async {
-        var next = currentProcessing ?? .identity
+        var next = processingInForce
         next.whitePointEnabled = false
         await setProcessingParams(next)
     }
@@ -2530,14 +2533,13 @@ public actor CameraEngine {
             // The camera is closed or recovering, and the next session applies what is remembered.
             rememberWhiteBalance(nil)
         }
-        var next = currentProcessing ?? .identity
+        var next = processingInForce
         next.wbChromaR = 1.0
         next.wbChromaG = 1.0
         next.wbChromaB = 1.0
         next.wbChromaEnabled = false
+        next.whiteBalanceMarked = false
         await setProcessingParams(next)
-        whitePatch?.followsChroma = false
-        isWhiteBalanceCalibrated = false
         automaticWhiteBalanceGains = nil
     }
 
@@ -2548,24 +2550,22 @@ public actor CameraEngine {
     /// - Throws: `EngineError.calibrationInProgress` during a calibration or a restore.
     public func clearWhiteLevel() async throws {
         if isWhiteBalanceBusy { throw EngineError.calibrationInProgress }
-        var next = currentProcessing ?? .identity
+        var next = processingInForce
         next.whitePointLevel = 1.0
         next.whitePointEnabled = false
+        next.whiteLevelMarked = false
         await setProcessingParams(next)
-        whitePatch?.followsLevel = false
     }
 
     /// Switches the stored black, level and balance, on again without recalibrating.
     ///
-    /// Throws `EngineError.blackPointNotCalibrated` if the stored offsets are all 0
-    /// (never calibrated, or cleared) — there is nothing to enable.
+    /// Throws `EngineError.blackPointNotCalibrated` if neither a black level nor a black balance
+    /// is set (never calibrated, or cleared).
     public func enableBlackPoint() async throws {
-        guard let p = currentProcessing,
-            p.blackPointR != 0 || p.blackPointG != 0 || p.blackPointB != 0
-        else {
+        var next = processingInForce
+        guard next.isBlackLevelSet || next.isBlackBalanceSet else {
             throw EngineError.blackPointNotCalibrated
         }
-        var next = p
         next.blackPointEnabled = true
         await setProcessingParams(next)
     }
@@ -2573,7 +2573,7 @@ public actor CameraEngine {
     /// Switches the black off and keeps it, so that `enableBlackPoint()` can
     /// restore it without recalibrating.
     public func disableBlackPoint() async {
-        var next = currentProcessing ?? .identity
+        var next = processingInForce
         next.blackPointEnabled = false
         await setProcessingParams(next)
     }
@@ -2582,7 +2582,7 @@ public actor CameraEngine {
     ///
     /// The white balance stays, and its factors and the white level follow the black.
     public func clearBlackPoint() async {
-        await keepBlack(0, 0, 0)
+        await keepBlack(RgbSample(r: 0, g: 0, b: 0), levelSet: false, balanceSet: false)
     }
 
     /// Discards the black balance and keeps the black level: every channel then has the smallest
@@ -2590,8 +2590,10 @@ public actor CameraEngine {
     ///
     /// The white factors follow, as after `clearBlackPoint()`.
     public func clearBlackBalance() async {
-        let level = (currentProcessing ?? .identity).blackLevel
-        await keepBlack(level, level, level)
+        let current = processingInForce
+        let level = current.blackLevel
+        await keepBlack(
+            RgbSample(r: level, g: level, b: level), levelSet: current.isBlackLevelSet, balanceSet: false)
     }
 
     /// Discards the black level and keeps the black balance: each channel then has only what its
@@ -2599,19 +2601,21 @@ public actor CameraEngine {
     ///
     /// The white factors follow, as after `clearBlackPoint()`.
     public func clearBlackLevel() async {
-        let balance = (currentProcessing ?? .identity).blackBalance
-        await keepBlack(balance.r, balance.g, balance.b)
+        let current = processingInForce
+        await keepBlack(current.blackBalance, levelSet: false, balanceSet: current.isBlackBalanceSet)
     }
 
-    /// Stores a black, as light.
+    /// Stores a black, as light, and what of it is set.
     ///
-    /// A black of zero in every channel is switched off.
-    private func keepBlack(_ red: Double, _ green: Double, _ blue: Double) async {
-        var next = currentProcessing ?? .identity
-        next.blackPointR = red
-        next.blackPointG = green
-        next.blackPointB = blue
-        if red == 0 && green == 0 && blue == 0 { next.blackPointEnabled = false }
+    /// A black of which nothing is set is switched off.
+    private func keepBlack(_ black: RgbSample, levelSet: Bool, balanceSet: Bool) async {
+        var next = processingInForce
+        next.blackPointR = black.r
+        next.blackPointG = black.g
+        next.blackPointB = black.b
+        next.blackLevelMarked = levelSet
+        next.blackBalanceMarked = balanceSet
+        if !next.isBlackLevelSet && !next.isBlackBalanceSet { next.blackPointEnabled = false }
         await setProcessingParams(next)
     }
 

@@ -303,7 +303,11 @@ extension CameraKit.ProcessingParameters {
             blackLevel: blackLevel,
             blackBalance: blackBalance.toPigeon(),
             whiteChroma: RgbSample(r: wbChromaR, g: wbChromaG, b: wbChromaB),
-            whiteLevel: whitePointLevel
+            whiteLevel: whitePointLevel,
+            isBlackLevelSet: isBlackLevelSet,
+            isBlackBalanceSet: isBlackBalanceSet,
+            isWhiteBalanceSet: isWhiteBalanceSet,
+            isWhiteLevelSet: isWhiteLevelSet
         )
     }
 }

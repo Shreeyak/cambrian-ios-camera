@@ -188,7 +188,7 @@ case alreadyOpen
 case blackPointNotCalibrated
 ```
 
-`enableBlackPoint()` was called without a stored black (the stored offsets are all 0). Run `calibrateBlackPatch(at:)` first.
+`enableBlackPoint()` was called while neither a black level nor a black balance is set. Run `calibrateBlackPatch(at:)` first.
 
 ### EngineError.calibrationInProgress
 

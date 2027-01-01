@@ -92,8 +92,14 @@ change the white balance throw ``EngineError/calibrationInProgress``.
 | White balance | ``CameraEngine/disableWhiteBalance()``, ``CameraEngine/enableWhiteBalance()`` | ``CameraEngine/clearWhiteBalance()``: automatic white balance returns |
 | White level | ``CameraEngine/disableWhitePoint()``, ``CameraEngine/enableWhitePoint()`` | ``CameraEngine/clearWhiteLevel()`` |
 
-An `enable` call throws ``EngineError/whiteBalanceNotCalibrated`` when there is no stored
-value.
+An `enable` call throws ``EngineError/whiteBalanceNotCalibrated`` when nothing is set.
+
+A calibration can measure white factors of exactly 1, so ask what is set and do not infer it
+from the values: ``ProcessingParameters/isWhiteBalanceSet`` and
+``ProcessingParameters/isWhiteLevelSet``. A clear unsets, and so does a
+``CameraEngine/setProcessingParams(_:)`` with ``ProcessingParameters/identity``. To change
+another value and keep the calibration, change it on the value of
+``CameraEngine/currentProcessingParametersSnapshot()``.
 
 The colour-cast correction is in force only while the hardware white balance is locked, so
 returning to automatic white balance (`wbMode: .auto`) switches it off. The white level stays
@@ -148,7 +154,9 @@ after changing them.
 One tap measures both. The black level, ``ProcessingParameters/blackLevel``, is the smallest of
 the three blacks and is subtracted from all channels. The black balance,
 ``ProcessingParameters/blackBalance``, is what each channel's black has above the level. Both
-are in linear light; ``BlackCalibration`` gives them in camera values. A value of 0 means none.
+are in linear light; ``BlackCalibration`` gives them in camera values. Either can be 0 after a
+calibration; ``ProcessingParameters/isBlackLevelSet`` and
+``ProcessingParameters/isBlackBalanceSet`` say what is set.
 
 | | Clear |
 |---|---|
@@ -157,7 +165,7 @@ are in linear light; ``BlackCalibration`` gives them in camera values. A value o
 | Both | ``CameraEngine/clearBlackPoint()`` |
 
 ``CameraEngine/disableBlackPoint()`` and ``CameraEngine/enableBlackPoint()`` switch both off and
-on; `enable` throws ``EngineError/blackPointNotCalibrated`` when there is no stored black.
+on; `enable` throws ``EngineError/blackPointNotCalibrated`` when neither is set.
 
 ## Reference integration
 

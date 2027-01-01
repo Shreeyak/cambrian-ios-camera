@@ -249,7 +249,7 @@ Debug: dump every `AVCaptureDevice.Format` the active device exposes. Includes F
 func enableBlackPoint() async throws
 ```
 
-Switches the stored black, level and balance, on again without recalibrating. Throws `EngineError.blackPointNotCalibrated` if the stored offsets are all 0 (never calibrated, or cleared) — there is nothing to enable.
+Switches the stored black, level and balance, on again without recalibrating. Throws `EngineError.blackPointNotCalibrated` if neither a black level nor a black balance is set (never calibrated, or cleared).
 
 ### enableWhiteBalance()
 
@@ -265,7 +265,7 @@ Enables the white-balance chroma residual (neutralizes the cast). Throws `Engine
 func enableWhitePoint() async throws
 ```
 
-Enables the stored white level. Throws `EngineError.whiteBalanceNotCalibrated` when the stored level is 1, which is none.
+Enables the stored white level. Throws `EngineError.whiteBalanceNotCalibrated` when no white level is set.
 
 ### errorStream()
 

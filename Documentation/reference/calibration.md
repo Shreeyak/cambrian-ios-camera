@@ -302,6 +302,14 @@ The locked hardware gains, or `nil` while the camera adjusts them by itself.
 let isChromaEnabled: Bool
 ```
 
+### isWhiteLevelSet
+
+```swift
+let isWhiteLevelSet: Bool
+```
+
+Whether a white level is set, which a calibration can measure as 1.
+
 ### isWhitePointEnabled
 
 ```swift

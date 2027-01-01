@@ -103,6 +103,8 @@ public struct WhiteBalanceSnapshot: Sendable, Hashable {
     /// The factor on the light of the white level, applied while `isWhitePointEnabled`.
     public let whitePointLevel: Double
     public let isWhitePointEnabled: Bool
+    /// Whether a white level is set, which a calibration can measure as 1.
+    public let isWhiteLevelSet: Bool
     /// Whether the factors come from a calibration, so that they can be enabled.
     let isCalibrated: Bool
     /// The automatic gains held before the first calibration, from which the next one starts.
@@ -122,6 +124,7 @@ public struct WhiteBalanceSnapshot: Sendable, Hashable {
         isChromaEnabled = processing.wbChromaEnabled
         whitePointLevel = processing.whitePointLevel
         isWhitePointEnabled = processing.whitePointEnabled
+        isWhiteLevelSet = processing.isWhiteLevelSet
     }
 
     /// `processing` with its white balance fields replaced by these.
@@ -133,6 +136,8 @@ public struct WhiteBalanceSnapshot: Sendable, Hashable {
         next.wbChromaEnabled = isChromaEnabled
         next.whitePointLevel = whitePointLevel
         next.whitePointEnabled = isWhitePointEnabled
+        next.whiteBalanceMarked = isCalibrated
+        next.whiteLevelMarked = isWhiteLevelSet
         return next
     }
 }

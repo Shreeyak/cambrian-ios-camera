@@ -40,27 +40,46 @@ enum SettingsPersistence {
     // scheme — users simply start at the new identity.
     static let processingKey = "CameraKit.ProcessingParameters.v2"
 
+    /// The processing parameters and the white patch that they follow, stored as one value so
+    /// that a launch never reads the one without the other.
+    struct StoredProcessing: Codable {
+        var parameters: ProcessingParameters
+        var whitePatch: WhitePatch?
+
+        private enum CodingKeys: String, CodingKey { case whitePatch }
+
+        init(parameters: ProcessingParameters, whitePatch: WhitePatch?) {
+            self.parameters = parameters
+            self.whitePatch = whitePatch
+        }
+
+        // The patch is one more key beside those of the parameters.
+        init(from decoder: any Decoder) throws {
+            parameters = try ProcessingParameters(from: decoder)
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            whitePatch = try c.decodeIfPresent(WhitePatch.self, forKey: .whitePatch)
+        }
+
+        func encode(to encoder: any Encoder) throws {
+            try parameters.encode(to: encoder)
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encodeIfPresent(whitePatch, forKey: .whitePatch)
+        }
+    }
+
     static func saveProcessing(
         _ params: ProcessingParameters,
+        whitePatch: WhitePatch? = nil,
         defaults: UserDefaults = .standard
     ) {
-        guard let data = try? JSONEncoder().encode(params) else { return }
+        let stored = StoredProcessing(parameters: params, whitePatch: whitePatch)
+        guard let data = try? JSONEncoder().encode(stored) else { return }
         defaults.set(data, forKey: processingKey)
     }
 
-    static let whitePatchKey = "CameraKit.WhitePatch"
-
-    static func saveWhitePatch(_ patch: WhitePatch?, defaults: UserDefaults = .standard) {
-        guard let patch, let data = try? JSONEncoder().encode(patch) else {
-            defaults.removeObject(forKey: whitePatchKey)
-            return
-        }
-        defaults.set(data, forKey: whitePatchKey)
-    }
-
-    static func loadWhitePatch(defaults: UserDefaults = .standard) -> WhitePatch? {
-        guard let data = defaults.data(forKey: whitePatchKey) else { return nil }
-        return try? JSONDecoder().decode(WhitePatch.self, from: data)
+    static func loadStoredProcessing(defaults: UserDefaults = .standard) -> StoredProcessing? {
+        guard let data = defaults.data(forKey: processingKey) else { return nil }
+        return try? JSONDecoder().decode(StoredProcessing.self, from: data)
     }
 
     /// Load persisted `ProcessingParameters`.
@@ -74,7 +93,6 @@ enum SettingsPersistence {
     /// tasks.md §4): its persisted keys are ignored (not applied, not migrated) and
     /// the black point is calibrated fresh.
     static func loadProcessing(defaults: UserDefaults = .standard) -> ProcessingParameters? {
-        guard let data = defaults.data(forKey: processingKey) else { return nil }
-        return try? JSONDecoder().decode(ProcessingParameters.self, from: data)
+        loadStoredProcessing(defaults: defaults)?.parameters
     }
 }

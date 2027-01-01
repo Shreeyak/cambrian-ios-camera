@@ -433,6 +433,12 @@ case .refused(let refusal): show(refusal.errorDescription ?? refusal.message)
   changes. This also holds for `enableBlackPoint()`, `disableBlackPoint()` and the clears.
 - New: `clearBlackBalance()` and `clearBlackLevel()`, and `ProcessingParameters.blackBalance`
   and `blackLevel`. `clearBlackPoint()` clears both.
+- New: `isBlackLevelSet`, `isBlackBalanceSet`, `isWhiteBalanceSet` and `isWhiteLevelSet` on
+  `ProcessingParameters`, and in Dart on `CalibrationValues`. Use them instead of comparing
+  values with 0 or 1, which a calibration can measure. `enableBlackPoint()` and
+  `enableWhitePoint()` follow them.
+- `setProcessingParams(.identity)` and the clears unset. To change one value and keep what is
+  set, change it on the value of `currentProcessingParametersSnapshot()`.
 
 Removed: `calibrateBlack()`, `BlackPointDebug`, `BlackPointChannelStats`,
 `EngineError.blackPointCalibrationFailed`, `CameraEngine.calibrationPatchSizePx` (use
