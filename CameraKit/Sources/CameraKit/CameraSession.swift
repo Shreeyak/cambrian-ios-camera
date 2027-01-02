@@ -476,11 +476,71 @@ final class CameraSession: @unchecked Sendable {
         return (dev, format)
     }
 
+    /// The active format with the read-backs of the camera, connection and session.
+    ///
+    /// `nil` before `configure`. Caller must dispatch onto `sessionQueue` (ADR-07).
+    func readCaptureFormatInfo() -> CaptureFormatInfo? {
+        let input = avSession.inputs.compactMap { $0 as? AVCaptureDeviceInput }.first
+        guard let dev = input?.device else { return nil }
+        let format = dev.activeFormat
+        let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+        // An unset frame duration is an invalid time, which divides to NaN.
+        func rate(_ duration: CMTime) -> Double {
+            let seconds = CMTimeGetSeconds(duration)
+            return seconds > 0 ? 1 / seconds : 0
+        }
+        let colorSpace =
+            switch dev.activeColorSpace {
+            case .sRGB: "sRGB"
+            case .P3_D65: "P3_D65"
+            case .HLG_BT2020: "HLG_BT2020"
+            case .appleLog: "appleLog"
+            default: "unknown(\(dev.activeColorSpace.rawValue))"
+            }
+        let stabilization = videoOutput.connection(with: .video).map { connection in
+            switch connection.activeVideoStabilizationMode {
+            case .off: "off"
+            case .standard: "standard"
+            case .cinematic: "cinematic"
+            case .cinematicExtended: "cinematicExtended"
+            default: "unknown(\(connection.activeVideoStabilizationMode.rawValue))"
+            }
+        }
+        let exposureRange = format.exposureDurationRangeNs
+        return CaptureFormatInfo(
+            width: Int(dimensions.width),
+            height: Int(dimensions.height),
+            minFrameRate: rate(dev.activeVideoMaxFrameDuration),
+            maxFrameRate: rate(dev.activeVideoMinFrameDuration),
+            formatMaxFrameRate: format.videoSupportedFrameRateRanges.map(\.maxFrameRate).max() ?? 0,
+            pixelFormat: fourCC(CMFormatDescriptionGetMediaSubType(format.formatDescription)),
+            isVideoBinned: format.isVideoBinned,
+            isVideoHDRSupported: format.isVideoHDRSupported,
+            isVideoHDREnabled: dev.isVideoHDREnabled,
+            automaticallyAdjustsVideoHDREnabled: dev.automaticallyAdjustsVideoHDREnabled,
+            isLowLightBoostEnabled: dev.isLowLightBoostEnabled,
+            colorSpace: colorSpace,
+            videoStabilizationMode: stabilization,
+            isGlobalToneMappingEnabled: dev.isGlobalToneMappingEnabled,
+            minExposureDurationNs: exposureRange.lowerBound,
+            maxExposureDurationNs: exposureRange.upperBound,
+            minISO: format.minISO,
+            maxISO: format.maxISO,
+            sessionPreset: avSession.sessionPreset.rawValue,
+            formatDescription: format.description)
+    }
+
     /// Changes the capture size and keeps the exposure and the zoom of `settings`.
-    func reconfigureSize(_ size: Size, keeping settings: CameraSettings) async throws {
-        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+    ///
+    /// Returns the format as `readCaptureFormatInfo()` reads it after the change.
+    func reconfigureSize(_ size: Size, keeping settings: CameraSettings) async throws -> CaptureFormatInfo? {
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<CaptureFormatInfo?, Error>) in
             sessionQueue.async {
-                cont.resume(with: Result { try self.changeFormat(to: size, keeping: settings) })
+                cont.resume(
+                    with: Result {
+                        try self.changeFormat(to: size, keeping: settings)
+                        return self.readCaptureFormatInfo()
+                    })
             }
         }
     }

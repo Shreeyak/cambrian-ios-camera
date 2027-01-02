@@ -353,6 +353,23 @@ public actor CameraEngine {
     /// Returns the last successfully committed settings, or nil if none have been applied.
     public func currentSettingsSnapshot() -> CameraSettings? { currentSettings }
 
+    /// The camera format in use and the settings that change its frames, or `nil` while there is no session.
+    ///
+    /// Read when the camera is configured and before it starts, at `open`, a recovery reopen
+    /// and a resolution change. It is therefore set before `stateStream()` reports `.streaming`
+    /// and before `streamConfigurationStream()` reports the new size. The frame rate is fixed
+    /// at `open`.
+    public func currentCaptureFormatSnapshot() -> CaptureFormatInfo? { captureFormat }
+
+    private var captureFormat: CaptureFormatInfo?
+
+    private func storeCaptureFormat(_ format: CaptureFormatInfo?) {
+        captureFormat = format
+        if let format {
+            CameraKitLog.notice(.engine, "[format] \(format.logLine)")
+        }
+    }
+
     /// Returns the last applied `ProcessingParameters`, or nil if none have been applied.
     ///
     /// Symmetric with `currentSettingsSnapshot()`. Used by
@@ -428,22 +445,24 @@ public actor CameraEngine {
         let settingsToCome =
             fromRecovery
             ? nil : configuration.initialSettings.map(mergedOntoCurrentSettings) ?? currentSettings
-        let (device, captureSize): (any CaptureDeviceProviding, Size) = try session.sessionQueue.sync {
-            // Validate-and-apply the requested capture resolution against the device's
-            // supported formats (camera-crop-config D1): unsupported → settingsConflict;
-            // nil → device default.
-            try session.configure(
-                deliveryQueue: delivery,
-                sampleBufferDelegate: delegate,
-                requestedSize: configuration.captureResolution,
-                targetFps: configuration.targetFps ?? Constants.frameRateTargetFPS,
-                orientationAngleDeg: configuration.captureOrientationAngleDeg,
-                photoQualityPrioritization: configuration.photoQualityPrioritization,
-                binning: configuration.binning,
-                checkSettings: { limits in
-                    if let settingsToCome { try limits.check(SettingsCoupling.coupled(settingsToCome)) }
-                })
-        }
+        let (device, captureSize, openFormat): (any CaptureDeviceProviding, Size, CaptureFormatInfo?) =
+            try session.sessionQueue.sync {
+                // Validate-and-apply the requested capture resolution against the device's
+                // supported formats (camera-crop-config D1): unsupported → settingsConflict;
+                // nil → device default.
+                let configured = try session.configure(
+                    deliveryQueue: delivery,
+                    sampleBufferDelegate: delegate,
+                    requestedSize: configuration.captureResolution,
+                    targetFps: configuration.targetFps ?? Constants.frameRateTargetFPS,
+                    orientationAngleDeg: configuration.captureOrientationAngleDeg,
+                    photoQualityPrioritization: configuration.photoQualityPrioritization,
+                    binning: configuration.binning,
+                    checkSettings: { limits in
+                        if let settingsToCome { try limits.check(SettingsCoupling.coupled(settingsToCome)) }
+                    })
+                return (configured.device, configured.captureSize, session.readCaptureFormatInfo())
+            }
 
         // 4. Metal pipeline.
         // Crop-on-open (camera-crop-config D3): separate crop *policy* (enabled vs
@@ -500,6 +519,8 @@ public actor CameraEngine {
 
         // 6. Store state.
         self.cameraSession = session
+        // Stored with the session, so that whoever sees `.streaming` can read it.
+        storeCaptureFormat(openFormat)
         session.onSessionEvent = { [weak self, weak session] event in
             Task { [weak self, weak session] in
                 guard let session else { return }
@@ -774,6 +795,7 @@ public actor CameraEngine {
         // All of this session's state is cleared before the awaits below. An overlapping
         // close can finish during them, and the state then belongs to a newer session.
         cameraSession = nil
+        captureFormat = nil
         metalPipeline = nil
         // The end of an interruption that began while the recording was finalized would be
         // reported for the removed session, so recovery owns the state from here. `.error`
@@ -1390,8 +1412,10 @@ public actor CameraEngine {
         metalPipeline = nil
         await session.stopRunningAsync()
         do {
-            try await session.reconfigureSize(size, keeping: currentSettings ?? CameraSettings())
+            let format = try await session.reconfigureSize(size, keeping: currentSettings ?? CameraSettings())
             guard cameraSession === session else { throw EngineError.notOpen }
+            // Before delivery resumes, so that no frame of the new size meets the old format.
+            storeCaptureFormat(format)
             saveNextFrameNumber()
             let pipeline = try makePipeline(captureSize: size)
             metalPipeline = pipeline
@@ -1426,9 +1450,10 @@ public actor CameraEngine {
         guard cameraSession === session, let previous = _metalPipeline.latest else { return }
         // Undoes the device change when it was the new pipeline that failed. If the
         // device refused the change, it is still at this size.
-        try? await session.reconfigureSize(
+        let format = try? await session.reconfigureSize(
             previous.captureSize, keeping: currentSettings ?? CameraSettings())
         guard cameraSession === session else { return }
+        if let format { storeCaptureFormat(format) }
         metalPipeline = previous
         await resumeDelivery(on: session)
         if let device = session.device { await checkGlobalToneMapping(of: device) }

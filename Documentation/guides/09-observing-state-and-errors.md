@@ -116,6 +116,27 @@ for try await frame in await engine.consumers.subscribe(stream: .primary, buffer
 `Frame.timestampNs` is the capture time that AVFoundation stamped on the buffer,
 not the time of delivery.
 
+## What the system does to the frames
+
+A recording can state how the system processed it, from two values. Both are
+`Codable`.
+
+- In `CameraFrameMetadata.systemProcessing`, only
+  `SystemProcessing.temporalNoiseReductionStrength` comes from this frame's
+  buffer, and it is `nil` if the buffer does not say.
+  `SystemProcessing.firstFrameEntries` comes from the first frame that carried
+  the camera's dictionary after the pipeline was configured (at `open`, a
+  resolution change or a crop change), and a later frame holds it even when that
+  frame has no dictionary. It holds the other entries about noise, HDR, binning,
+  sharpening and tone; each frame's gain is `FrameExposure.gain`. The value is
+  `nil` until a frame has carried the dictionary. Apple documents none of these
+  entries.
+- `CameraEngine.currentCaptureFormatSnapshot()` returns the active format as a
+  `CaptureFormatInfo`: size, frame rates, binning, HDR, low-light boost, colour
+  space, stabilisation, tone mapping, exposure and ISO ranges, and the system's
+  own description. Read it after `open`, and after each
+  `streamConfigurationStream()` event.
+
 ## Reference integration
 
 `ios_example_app/ios_example_app/UI/ViewModel.swift` consumes `stateStream()` and

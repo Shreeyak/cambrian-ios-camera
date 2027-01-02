@@ -13,8 +13,13 @@ import ImageIO
 /// (`FrameResult.diagnosticsJSON`). Rule (frame-metadata-signals): anything a
 /// consumer makes a control decision on is a typed member here.
 ///
-/// The camera's values come from two places with different meanings:
-/// - ``exposure`` was written on this frame's own buffer.
+/// The camera's values come from three places with different meanings:
+/// - ``exposure`` and ``SystemProcessing/temporalNoiseReductionStrength`` were written on the
+///   frame's own buffer.
+/// - ``SystemProcessing/firstFrameEntries`` comes from the first frame that carried the camera's
+///   dictionary after the pipeline was configured. A later frame holds it even when that frame
+///   has no dictionary. The system's gains are not among its entries, because ``exposure`` has
+///   this frame's in ``FrameExposure/gain``.
 /// - ``device`` is the newest reading of the camera device when the frame arrived.
 ///
 /// Consumers downcast `Frame.metadata` to this type at the camera-source
@@ -38,7 +43,7 @@ public struct CameraFrameMetadata: FrameMetadata, Hashable {
     private let exposureDurationNs: UInt32
     private let exposureGain: Float
     private let exposureExifISO: Float
-    private let report: DeviceReport?
+    private let shared: FrameValues?
 
     /// The exposure this very frame was captured with, or `nil` if its buffer did not carry it.
     ///
@@ -53,7 +58,14 @@ public struct CameraFrameMetadata: FrameMetadata, Hashable {
     /// The newest reading of the camera device when this frame arrived, or `nil` before the first one.
     ///
     /// Not measured for this frame; see ``DeviceReading``.
-    public var device: DeviceReading? { report?.reading }
+    public var device: DeviceReading? { shared?.report?.reading }
+
+    /// What the system says it did to the frames, or `nil` until a buffer has carried its dictionary.
+    ///
+    /// Only the noise-reduction strength is read from this frame, and it is `nil` on a frame that
+    /// does not say. ``SystemProcessing/firstFrameEntries`` comes from the first frame that carried
+    /// the dictionary after the pipeline was configured, which can be an earlier frame.
+    public var systemProcessing: SystemProcessing? { shared?.systemProcessing }
 
     /// Designated init.
     ///
@@ -65,25 +77,32 @@ public struct CameraFrameMetadata: FrameMetadata, Hashable {
         wbState: WhiteBalanceState = .unknown,
         exposureState: ExposureState = .unknown,
         exposure: FrameExposure? = nil,
-        device: DeviceReading? = nil
+        device: DeviceReading? = nil,
+        systemProcessing: SystemProcessing? = nil
     ) {
+        let report = device.map {
+            DeviceReport(reading: $0, focusState: focusState, wbState: wbState, exposureState: exposureState)
+        }
         self.init(
             focusState: focusState, wbState: wbState, exposureState: exposureState, exposure: exposure,
-            report: device.map {
-                DeviceReport(reading: $0, focusState: focusState, wbState: wbState, exposureState: exposureState)
-            })
+            shared: FrameValues(report: report, systemProcessing: systemProcessing))
     }
 
     /// The metadata of a frame that arrived when `report` was the device's newest.
     init(exposure: FrameExposure?, report: DeviceReport?) {
+        self.init(exposure: exposure, values: FrameValues(report: report, systemProcessing: nil))
+    }
+
+    /// Allocates nothing: the delivery queue's path (ADR-02).
+    init(exposure: FrameExposure?, values: FrameValues?) {
         self.init(
-            focusState: report?.focusState ?? .unknown, wbState: report?.wbState ?? .unknown,
-            exposureState: report?.exposureState ?? .unknown, exposure: exposure, report: report)
+            focusState: values?.report?.focusState ?? .unknown, wbState: values?.report?.wbState ?? .unknown,
+            exposureState: values?.report?.exposureState ?? .unknown, exposure: exposure, shared: values)
     }
 
     private init(
         focusState: FocusState, wbState: WhiteBalanceState, exposureState: ExposureState, exposure: FrameExposure?,
-        report: DeviceReport?
+        shared: FrameValues?
     ) {
         self.focusState = focusState
         self.wbState = wbState
@@ -94,7 +113,55 @@ public struct CameraFrameMetadata: FrameMetadata, Hashable {
         self.exposureDurationNs = UInt32(clamping: exposure?.durationNs ?? 0)
         self.exposureGain = exposure?.gain ?? 0
         self.exposureExifISO = exposure?.exifISO ?? 0
+        self.shared = shared
+    }
+}
+
+/// What consecutive frames have in common, held by one reference so that the metadata stays 24 bytes.
+final class FrameValues: Sendable, Hashable {
+    let report: DeviceReport?
+    let systemProcessing: SystemProcessing?
+
+    /// `nil` if there is nothing to hold.
+    init?(report: DeviceReport?, systemProcessing: SystemProcessing?) {
+        guard report != nil || systemProcessing != nil else { return nil }
         self.report = report
+        self.systemProcessing = systemProcessing
+    }
+
+    static func == (a: FrameValues, b: FrameValues) -> Bool {
+        a === b || (a.report == b.report && a.systemProcessing == b.systemProcessing)
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(report)
+        hasher.combine(systemProcessing?.temporalNoiseReductionStrength)
+    }
+}
+
+/// Builds each frame's ``FrameValues``, making a new one only when a value changes.
+///
+/// One per `MetalPipeline`, and `open`, a resolution change and a crop change each make a new
+/// pipeline, so the whole dictionary is read again after each of them. Delivery queue only.
+struct FrameValuesCache {
+    private var values: FrameValues?
+    private var firstFrameEntries: [String: SystemProcessingValue]?
+
+    mutating func values(report: DeviceReport?, attachment: SensorAttachment?) -> FrameValues? {
+        if firstFrameEntries == nil { firstFrameEntries = attachment?.processingEntries }
+        let strength = attachment?.temporalNoiseReductionStrength
+        let hasProcessing = firstFrameEntries != nil
+        if let values, values.report === report, (values.systemProcessing != nil) == hasProcessing,
+            values.systemProcessing?.temporalNoiseReductionStrength == strength
+        {
+            return values
+        }
+        values = FrameValues(
+            report: report,
+            systemProcessing: firstFrameEntries.map {
+                SystemProcessing(temporalNoiseReductionStrength: strength, firstFrameEntries: $0)
+            })
+        return values
     }
 }
 
@@ -119,18 +186,21 @@ public struct FrameExposure: Sendable, Hashable {
 
 extension FrameExposure {
     /// Reads the attachments of the sample buffer and its pixel buffer; `nil` unless they hold time and ISO.
+    init?(sampleBuffer: CMSampleBuffer) {
+        self.init(sampleBuffer: sampleBuffer, sensor: SensorAttachment(sampleBuffer: sampleBuffer))
+    }
+
+    /// The same, with the pixel buffer's dictionary already fetched.
     ///
     /// Apple documents neither attachment for `AVCaptureVideoDataOutput`. An iPad (A16) with system 27.2.1 writes
     /// both, and a frame without them is not an error. The Exif record rounds the exposure
     /// time as well (4.086 ms becomes 1/245 s), so the pixel buffer's time is used where there is one.
-    init?(sampleBuffer: CMSampleBuffer) {
+    init?(sampleBuffer: CMSampleBuffer, sensor: SensorAttachment?) {
         guard
-            let exif = Attachment(
+            let exif = SensorAttachment(
                 CMGetAttachment(sampleBuffer, key: kCGImagePropertyExifDictionary, attachmentModeOut: nil)),
             let exifISO = exif.firstNumber(kCGImagePropertyExifISOSpeedRatings)
         else { return nil }
-        let sensor = CMSampleBufferGetImageBuffer(sampleBuffer)
-            .flatMap { Attachment(CVBufferCopyAttachment($0, SensorKey.dictionary, nil)) }
         guard let seconds = sensor?.number(SensorKey.exposureTime) ?? exif.number(kCGImagePropertyExifExposureTime),
             seconds > 0, seconds < 4
         else { return nil }
@@ -149,32 +219,11 @@ extension FrameExposure {
 
     // Made once, not per frame. `CFString` is not `Sendable`, but these are immutable.
     private enum SensorKey {
-        nonisolated(unsafe) static let dictionary = "MetadataDictionary" as CFString
         nonisolated(unsafe) static let exposureTime = "ExposureTime" as CFString
         nonisolated(unsafe) static let analogGain = "AGC" as CFString
         nonisolated(unsafe) static let digitalGain = "sensorDGain" as CFString
         nonisolated(unsafe) static let processorGain = "ispDGain" as CFString
         nonisolated(unsafe) static let processorGainExpansion = "ispDGainRangeExpansionFactor" as CFString
-    }
-
-    /// Looks numbers up in place: bridging to a Swift dictionary would copy every entry on every frame.
-    private struct Attachment {
-        private let dictionary: CFDictionary
-
-        init?(_ value: CFTypeRef?) {
-            guard let value, CFGetTypeID(value) == CFDictionaryGetTypeID() else { return nil }
-            dictionary = unsafeDowncast(value, to: CFDictionary.self)
-        }
-
-        private func value(_ key: CFString) -> AnyObject? {
-            CFDictionaryGetValue(dictionary, Unmanaged.passUnretained(key).toOpaque())
-                .map { Unmanaged<AnyObject>.fromOpaque($0).takeUnretainedValue() }
-        }
-
-        func number(_ key: CFString) -> Double? { (value(key) as? NSNumber)?.doubleValue }
-        func firstNumber(_ key: CFString) -> Double? {
-            ((value(key) as? NSArray)?.firstObject as? NSNumber)?.doubleValue
-        }
     }
 }
 

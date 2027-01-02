@@ -23,6 +23,7 @@ public protocol CameraEngineProtocol: Actor {
     func currentStateSnapshot() -> SessionState
     func currentSettingsSnapshot() -> CameraSettings?
     func currentProcessingParametersSnapshot() -> ProcessingParameters?
+    func currentCaptureFormatSnapshot() -> CaptureFormatInfo?
     func isGlobalToneMappingOn() async -> Bool
 
     // MARK: Streams
@@ -78,6 +79,11 @@ public protocol CameraEngineProtocol: Actor {
 
     // MARK: Frame subscription
     nonisolated var consumers: ConsumerRegistry { get }
+}
+
+extension CameraEngineProtocol {
+    /// Default: no format, so that a fake written before this requirement still conforms.
+    public func currentCaptureFormatSnapshot() -> CaptureFormatInfo? { nil }
 }
 
 extension CameraEngine: CameraEngineProtocol {}

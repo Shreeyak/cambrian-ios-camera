@@ -451,3 +451,16 @@ Removed: `calibrateBlack()`, `BlackPointDebug`, `BlackPointChannelStats`,
 
 Stills play no shutter sound where the iPad allows silence
 (`isShutterSoundSuppressionSupported`). No code has to change.
+
+---
+
+## 11. Changes in v3.2.0
+
+Additive, Swift only; no call site changes.
+
+- `CameraEngine.currentCaptureFormatSnapshot()` returns the active camera format and the
+  settings that change its frames, as a `Codable` `CaptureFormatInfo`.
+  `CameraEngineProtocol` requires it, with a default that returns `nil`.
+- `CameraFrameMetadata.systemProcessing` carries each frame's temporal noise-reduction
+  strength. Its other processing entries, gains excluded, come from the first frame that carried
+  the camera's dictionary after `open`, a resolution change or a crop change.
