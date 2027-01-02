@@ -27,12 +27,18 @@ final class StillPhotoCapture: NSObject, AVCapturePhotoCaptureDelegate, @uncheck
     /// caller's `PhotoQualityPrioritization` (default `.speed`). Does NOT set
     /// `maxPhotoDimensions` — photo dims default to the active format dims so
     /// `renderStill`'s 1:1 crop mapping holds.
-    static func makeSettings(quality: PhotoQualityPrioritization) -> AVCapturePhotoSettings {
+    ///
+    /// - Parameter suppressesShutterSound: Pass the output's `isShutterSoundSuppressionSupported`. Asking for
+    ///   silence from an output that does not support it raises an exception.
+    static func makeSettings(
+        quality: PhotoQualityPrioritization, suppressesShutterSound: Bool = false
+    ) -> AVCapturePhotoSettings {
         let fmt = kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
         let s = AVCapturePhotoSettings(
             format: [kCVPixelBufferPixelFormatTypeKey as String: fmt])
         s.flashMode = .off
         s.photoQualityPrioritization = quality.avQualityPrioritization
+        if suppressesShutterSound { s.isShutterSoundSuppressionEnabled = true }
         return s
     }
 
@@ -50,7 +56,9 @@ final class StillPhotoCapture: NSObject, AVCapturePhotoCaptureDelegate, @uncheck
         try await withCheckedThrowingContinuation { cont in
             self.continuation = cont
             queue.async { [self] in
-                output.capturePhoto(with: Self.makeSettings(quality: quality), delegate: self)
+                let settings = Self.makeSettings(
+                    quality: quality, suppressesShutterSound: output.isShutterSoundSuppressionSupported)
+                output.capturePhoto(with: settings, delegate: self)
             }
         }
     }

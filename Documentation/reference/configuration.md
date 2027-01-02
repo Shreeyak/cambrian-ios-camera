@@ -10,11 +10,19 @@ struct OpenConfiguration
 
 Startup arguments for CameraEngine.open(configuration:).
 
-### init(cameraId:captureResolution:targetFps:cropRegion:cropEnabled:initialSettings:trackerHeight:captureOrientationAngleDeg:photoQualityPrioritization:)
+### init(cameraId:captureResolution:targetFps:cropRegion:cropEnabled:initialSettings:trackerHeight:captureOrientationAngleDeg:photoQualityPrioritization:binning:)
 
 ```swift
-init(cameraId: String? = nil, captureResolution: Size? = nil, targetFps: Int? = nil, cropRegion: Rect? = nil, cropEnabled: Bool = false, initialSettings: CameraSettings? = nil, trackerHeight: Int? = nil, captureOrientationAngleDeg: CGFloat = 0, photoQualityPrioritization: PhotoQualityPrioritization = .speed)
+init(cameraId: String? = nil, captureResolution: Size? = nil, targetFps: Int? = nil, cropRegion: Rect? = nil, cropEnabled: Bool = false, initialSettings: CameraSettings? = nil, trackerHeight: Int? = nil, captureOrientationAngleDeg: CGFloat = 0, photoQualityPrioritization: PhotoQualityPrioritization = .speed, binning: BinningPreference = .automatic)
 ```
+
+### binning
+
+```swift
+var binning: BinningPreference
+```
+
+Whether to open a binned format, an unbinned one, or the camera's first that fits. Stays in force until the camera is closed: `setResolution(size:)` and the reopen after a fault choose by it too. `SessionCapabilities.supportedFrameRates` says which sizes and frame rates each kind has. A combination that the camera does not have throws `EngineError.settingsConflict`. Without a `captureResolution`, the largest 4:3 size of the chosen kind is opened. Open-time only — change it by close + reopen.
 
 ### cameraId
 
@@ -90,10 +98,10 @@ Target height (px) of the downsampled `tracker` lane. The tracker width is deriv
 struct SessionCapabilities
 ```
 
-### init(supportedSizes:supportedFrameRates:activeFrameRate:activeCaptureResolution:activeCropRegion:streamPixelFormat:isoRange:exposureDurationRangeNs:focusRange:zoomRange:evCompensationRange:trackerResolution:)
+### init(supportedSizes:supportedFrameRates:activeFrameRate:activeCaptureResolution:activeCropRegion:streamPixelFormat:isoRange:exposureDurationRangeNs:focusRange:zoomRange:evCompensationRange:trackerResolution:isActiveFormatBinned:isGlobalToneMappingEnabled:)
 
 ```swift
-init(supportedSizes: [Size], supportedFrameRates: [FrameRateRange] = [], activeFrameRate: Int = 30, activeCaptureResolution: Size, activeCropRegion: Rect, streamPixelFormat: String, isoRange: ClosedRange<Float>, exposureDurationRangeNs: ClosedRange<Int64>, focusRange: ClosedRange<Double>, zoomRange: ClosedRange<Double>, evCompensationRange: ClosedRange<Float>, trackerResolution: Size)
+init(supportedSizes: [Size], supportedFrameRates: [FrameRateRange] = [], activeFrameRate: Int = 30, activeCaptureResolution: Size, activeCropRegion: Rect, streamPixelFormat: String, isoRange: ClosedRange<Float>, exposureDurationRangeNs: ClosedRange<Int64>, focusRange: ClosedRange<Double>, zoomRange: ClosedRange<Double>, evCompensationRange: ClosedRange<Float>, trackerResolution: Size, isActiveFormatBinned: Bool = false, isGlobalToneMappingEnabled: Bool = false)
 ```
 
 ### activeCaptureResolution
@@ -138,6 +146,22 @@ let focusRange: ClosedRange<Double>
 
 Lens-position range — always `0.0...1.0` on iOS. `AVCaptureDevice.lensPosition` is normalized, not real diopters. Kept for shape parity with the Pigeon contract's `focusMin`/`focusMax`.
 
+### isActiveFormatBinned
+
+```swift
+let isActiveFormatBinned: Bool
+```
+
+Whether the camera runs a binned format. With `BinningPreference.automatic` this is how to learn which kind was chosen.
+
+### isGlobalToneMappingEnabled
+
+```swift
+let isGlobalToneMappingEnabled: Bool
+```
+
+Whether one tone curve applies to the whole picture. The engine switches this on with every format. `false` means the camera did not take it, and `CameraEngine.errorStream()` carries a warning.
+
 ### isoRange
 
 ```swift
@@ -158,7 +182,7 @@ Always `"BGRA8"` (`kCVPixelFormatType_32BGRA`, `.bgra8Unorm`) — Apple's `CVMet
 let supportedFrameRates: [FrameRateRange]
 ```
 
-Frame-rate ranges supported per resolution, live from the device's 420f formats. Includes slow-mo where offered. A caller reads this to pick a valid `(captureResolution, targetFps)` before `open()`. See `FrameRateRange`.
+Frame-rate ranges supported per resolution, live from the device's 420f formats. Includes slow-mo where offered. A caller reads this to pick a valid `(captureResolution, targetFps, binning)` before `open()`. It lists every format, whatever `OpenConfiguration.binning` was. See `FrameRateRange`.
 
 ### supportedSizes
 
@@ -226,11 +250,19 @@ struct FrameRateRange
 
 A capture resolution paired with a frame-rate range it supports. One entry per (size, `videoSupportedFrameRateRanges` range) the device offers as a full-range 420f format, so a size can appear more than once — e.g. a full-FOV `1–60` range and a binned slow-mo `2–240` range at the same dimensions (configurable-frame-rate). `minFps`/`maxFps` are the inclusive integer bounds a caller may pass as `OpenConfiguration.targetFps` for that resolution.
 
-### init(size:minFps:maxFps:)
+### init(size:minFps:maxFps:isBinned:)
 
 ```swift
-init(size: Size, minFps: Int, maxFps: Int)
+init(size: Size, minFps: Int, maxFps: Int, isBinned: Bool = false)
 ```
+
+### isBinned
+
+```swift
+let isBinned: Bool
+```
+
+Whether the format with this range is a binned one. `OpenConfiguration.binning` selects between the entries of a size.
 
 ### maxFps
 
@@ -250,6 +282,46 @@ let minFps: Int
 let size: Size
 ```
 
+## BinningPreference
+
+*Enum*
+
+```swift
+enum BinningPreference
+```
+
+Which of the camera's formats to open at a size, by how they read the sensor. A binned format joins neighbouring photosites of the sensor into one pixel. It is read out faster, so a moving picture is less slanted, and it shows less fine detail than an unbinned format of the same size. The ISO range, the exposure range and the largest photo can differ as well.
+
+### init(rawValue:)
+
+```swift
+init?(rawValue: String)
+```
+
+### BinningPreference.automatic
+
+```swift
+case automatic
+```
+
+The camera's first format with the size and the frame rate, whether it is binned or not. On the iPad (A16) that is an unbinned format up to 60 frames per second and a binned one at 120 and 240.
+
+### BinningPreference.binned
+
+```swift
+case binned
+```
+
+Only binned formats.
+
+### BinningPreference.unbinned
+
+```swift
+case unbinned
+```
+
+Only formats that are not binned.
+
 ## StreamConfiguration
 
 *Struct*
@@ -260,10 +332,10 @@ struct StreamConfiguration
 
 Active stream configuration emitted on `CameraEngine.streamConfigurationStream()`. Fires after `setResolution(...)` resolves to a new camera stream size or after `setCropRegion(...)` mutates the active crop.
 
-### init(activeCaptureResolution:activeCropRegion:)
+### init(activeCaptureResolution:activeCropRegion:isGlobalToneMappingEnabled:)
 
 ```swift
-init(activeCaptureResolution: Size, activeCropRegion: Rect)
+init(activeCaptureResolution: Size, activeCropRegion: Rect, isGlobalToneMappingEnabled: Bool = false)
 ```
 
 ### activeCaptureResolution
@@ -277,6 +349,14 @@ let activeCaptureResolution: Size
 ```swift
 let activeCropRegion: Rect
 ```
+
+### isGlobalToneMappingEnabled
+
+```swift
+let isGlobalToneMappingEnabled: Bool
+```
+
+As `SessionCapabilities.isGlobalToneMappingEnabled`.
 
 ## Size
 

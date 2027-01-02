@@ -17,28 +17,24 @@ private let wbCompletedDisplayMs: Int = 1500
 ///
 /// **Phase-2 §2b shrink** — the VM no longer drives the multi-step calibration
 /// algorithm itself; it just calls the engine's high-level
-/// `calibrateWhite(whitePoint:)` / `calibrateBlack()` and writes WB-mode
-/// deltas via `updateSettings`. After black-point calibration the VM resyncs its
+/// `calibrateWhitePatch(at:)` / `calibrateBlackPatch(at:)` and writes WB-mode
+/// deltas via `updateSettings`. After black calibration the VM resyncs its
 /// processing-params mirror via `currentProcessingParametersSnapshot()`.
 protocol CalibrationEngineProtocol: Sendable {
-    /// Full white calibration (sample → compute → enable). `whitePoint: true` =
-    /// brightfield (chroma + level); `false` = phase contrast (chroma only).
-    /// Accepts every patch; throws if the camera delivers no new frame.
-    func calibrateWhite(whitePoint: Bool) async throws -> CalibrationResult
-    /// linear-normalization-stage: the linear, pre-grade black point. Returns
-    /// per-channel diagnostics for the demo app to display; throws
-    /// `EngineError.blackPointCalibrationFailed` when the field isn't dark enough.
-    func calibrateBlack() async throws -> BlackPointDebug
-    /// Clears the applied black point (demo "undo").
-    func clearBlackPoint() async
+    /// White balance and white level from one patch; a refusal changes nothing.
+    func calibrateWhitePatch(at samplePoint: CGPoint) async throws -> WhiteCalibrationResult
+    /// Black level and black balance from one patch; a refusal changes nothing.
+    func calibrateBlackPatch(at samplePoint: CGPoint) async throws -> BlackCalibrationResult
+    func clearBlackBalance() async
+    func clearBlackLevel() async
     /// linear-normalization-stage §5.2 — independent enable/disable of each
     /// software normalization setting on the stored coefficients (no resampling).
     /// `enable*` throws `EngineError.{whiteBalance,blackPoint}NotCalibrated` if the
-    /// field was never calibrated; white point is enable-able only while chroma is
-    /// active, and disabling chroma also disables white point.
+    /// field was never calibrated.
     func enableWhiteBalance() async throws
     func disableWhiteBalance() async
-    func clearWhiteBalance() async
+    func clearWhiteBalance() async throws
+    func clearWhiteLevel() async throws
     func enableWhitePoint() async throws
     func disableWhitePoint() async
     func enableBlackPoint() async throws
@@ -62,18 +58,18 @@ public enum WBCalibrationStatus: Sendable, Equatable {
 /// White-balance + black-point calibrate / reset / lock actions.
 ///
 /// **Phase-2 §2b move-down:** the engine owns the calibration algorithms
-/// (`CameraEngine.calibrateWhite(whitePoint:)` / `calibrateBlack()`).
+/// (`CameraEngine.calibrateWhitePatch(at:)` / `calibrateBlackPatch(at:)`).
 /// This VM is a thin caller — it triggers the engine method, surfaces
 /// in-progress / completed UI feedback, and resyncs the `ProcessingViewModel`
 /// mirror after a calibration completes (via
 /// `engine.currentProcessingParametersSnapshot()`).
 ///
 /// User-facing actions:
-///   1. `calibrateWB()`     — invoke `engine.calibrateWhite(whitePoint:)`; status feedback
+///   1. `calibrateWB()`     — invoke `engine.calibrateWhitePatch(at:)`; status feedback
 ///   2. `resetToAutoWB()`   — return to AVFoundation continuous AWB
 ///   3. `lockCurrentWB()`   — freeze whatever AVF currently has (`.locked` mode)
-///   4. `calibrateBP()`     — invoke `engine.calibrateBlack()`; refresh VM mirror
-///   5. `clearBP()`         — clear the applied black point
+///   4. `calibrateBP(at:)`  — invoke `engine.calibrateBlackPatch(at:)`; refresh VM mirror
+///   5. `clearBlackBalance()`, `clearBlackLevel()` — clear one half of the black
 ///
 /// Holds a reference to `ProcessingViewModel` so the calibration mirror sync
 /// writes into the same `currentProcessing` source the sliders read from
@@ -95,27 +91,35 @@ final class CalibrationViewModel {
     /// after `wbCompletedDisplayMs`.
     var wbCalibrationStatus: WBCalibrationStatus = .idle
 
-    /// True while `calibrateBP()` is running — drives the Black Point button's
-    /// in-progress indicator. The black-point calibration reads back the full
-    /// frame + computes CPU stats, so it takes up to ~1 s (Debug); without this
-    /// the button looks unresponsive.
+    /// True while a black calibration is running.
     var bpCalibrating: Bool = false
 
-    /// Diagnostics from the most recent black-point calibration (sampled patch +
-    /// per-channel stats) — surfaced in a debug panel so the operator can see what
-    /// was measured (e.g. `keptCount == 0` ⇒ surface too bright). `nil` until first run.
-    var lastBlackPointDebug: BlackPointDebug?
+    /// Whether the next tap on the preview calibrates black rather than white.
+    var blackTapArmed: Bool = false
 
-    /// Operator-facing reason the most recent black-point calibration failed
-    /// (e.g. the field wasn't dark enough), or `nil` on success / not-yet-run.
+    /// The tapped point of the last black calibration, as fractions of the frame.
+    var blackPatchPoint: CGPoint?
+
+    /// Why the most recent black calibration changed nothing, or `nil`.
     var blackPointError: String?
 
-    /// Whether the white-point level (brightfield) is applied on top of the WB
-    /// chroma residual (linear-normalization-stage §5.2). `false` = phase contrast
-    /// (chroma only, neutralize without stretching to white). Mirrors the engine's
-    /// gated truth — read back from the processing snapshot after each WB action,
-    /// so it reads `false` whenever WB is in auto (the engine disables it there).
+    /// Whether a black level is stored.
+    var blackLevelCalibrated: Bool = false
+
+    /// Whether a black balance is stored.
+    var blackBalanceCalibrated: Bool = false
+
+    /// Whether the white level is applied (mirrors the engine).
     var whitePointEnabled: Bool = false
+
+    /// Whether a white level is stored (it differs from 1).
+    var whiteLevelCalibrated: Bool = false
+
+    /// Why the most recent white calibration changed nothing, or `nil`.
+    var whiteError: String?
+
+    /// The tapped point of the last white calibration, as fractions of the frame.
+    var whitePatchPoint: CGPoint?
 
     /// Whether the WB chroma residual is applied (mirrors the engine's gated truth;
     /// `false` in auto WB or before calibration). Drives the "White balance" toggle.
@@ -131,7 +135,7 @@ final class CalibrationViewModel {
     var wbCalibrated: Bool = false
 
     /// Whether the black point has been calibrated (offsets non-zero) — distinct from
-    /// *enabled*. Gates the black-point toggle; `false` after `clearBP`.
+    /// *enabled*. Gates the black toggle; `false` once both are cleared.
     var blackPointCalibrated: Bool = false
 
     private let engine: any CalibrationEngineProtocol
@@ -151,29 +155,32 @@ final class CalibrationViewModel {
         self.whitePointEnabled = snap.whitePointEnabled
         self.wbChromaEnabled = snap.wbChromaEnabled
         self.blackPointEnabled = snap.blackPointEnabled
-        self.wbCalibrated =
-            snap.wbChromaR != 1.0 || snap.wbChromaG != 1.0 || snap.wbChromaB != 1.0
-        self.blackPointCalibrated =
-            snap.blackPointR != 0 || snap.blackPointG != 0 || snap.blackPointB != 0
+        self.wbCalibrated = snap.isWhiteBalanceSet
+        self.whiteLevelCalibrated = snap.isWhiteLevelSet
+        self.blackPointCalibrated = snap.isBlackLevelSet || snap.isBlackBalanceSet
+        self.blackLevelCalibrated = snap.isBlackLevelSet
+        self.blackBalanceCalibrated = snap.isBlackBalanceSet
         self.processingVM.refreshFromEngineSnapshot(snap)
     }
 
-    /// Triggers single-shot WB calibration via the engine's `calibrateWhite(whitePoint:)`.
+    /// Calibrates white from the patch around a tapped point, as fractions of the frame.
     ///
     /// Phase-2 §2b move-down: the algorithm now lives engine-side. The VM
     /// becomes a thin caller that sets `wbCalibrationStatus` for in-progress /
     /// completed feedback and updates the locally-mirrored `wbMode`.
-    func calibrateWB() {
+    func calibrateWB(at point: CGPoint) {
         let engine = self.engine
+        whitePatchPoint = point
         Task { @MainActor in
             self.wbCalibrationStatus = .calibrating
+            self.whiteError = nil
             do {
-                // Full white calibration; brightfield by default (white point on).
-                // Toggle to phase contrast afterward via the white-point switch.
-                _ = try await engine.calibrateWhite(whitePoint: true)
+                if case .refused(let refusal) = try await engine.calibrateWhitePatch(at: point) {
+                    self.whiteError = refusal.errorDescription
+                    self.wbCalibrationStatus = .idle
+                    return
+                }
                 self.wbMode = .manual
-                // Calibration stores + enables chroma + white point. Resync all
-                // toggles + the processing mirror from the engine snapshot.
                 await self.syncCalibrationState()
                 self.wbCalibrationStatus = .completed
                 try? await Task.sleep(for: .milliseconds(wbCompletedDisplayMs))
@@ -189,8 +196,8 @@ final class CalibrationViewModel {
 
     /// Returns to AVFoundation continuous auto white balance.
     ///
-    /// The engine gates the WB chroma residual + white point off in auto WB
-    /// (§5.3), so resync the toggle + processing mirror to reflect that.
+    /// The engine gates the WB chroma residual off in auto WB (§5.3), so resync the
+    /// toggle + processing mirror to reflect that.
     func resetToAutoWB() {
         let engine = self.engine
         Task { @MainActor in
@@ -198,15 +205,14 @@ final class CalibrationViewModel {
             delta.wbMode = .auto
             try? await engine.updateSettings(delta)
             self.wbMode = .auto
-            // Engine forces chroma + white point off in auto — sync reflects that.
+            // Engine forces chroma off in auto — sync reflects that.
             await self.syncCalibrationState()
         }
     }
 
-    /// Toggles the white-point level (brightfield) on top of the chroma residual
-    /// via the engine's `enableWhitePoint()` / `disableWhitePoint()` (§5.2).
+    /// Toggles the white level via the engine's `enableWhitePoint()` / `disableWhitePoint()`.
     ///
-    /// `enableWhitePoint()` throws if WB isn't calibrated/active; the toggle then
+    /// `enableWhitePoint()` throws without a stored level; the toggle then
     /// reflects the engine's gated truth read back from the snapshot rather than the
     /// requested value (so it stays off if the enable was rejected).
     func setWhitePoint(_ enabled: Bool) {
@@ -227,8 +233,7 @@ final class CalibrationViewModel {
 
     /// Toggles the WB **chroma residual** on/off via `enableWhiteBalance()` /
     /// `disableWhiteBalance()` (§5.2). `enableWhiteBalance()` throws unless WB is
-    /// calibrated and locked; disabling chroma also disables white point. The toggle
-    /// reflects the engine's gated truth from the snapshot.
+    /// calibrated and locked. The toggle reflects the engine's gated truth from the snapshot.
     func setWhiteBalanceEnabled(_ enabled: Bool) {
         let engine = self.engine
         Task { @MainActor in
@@ -245,12 +250,29 @@ final class CalibrationViewModel {
         }
     }
 
-    /// Discards the WB chroma + white-point calibration (software only) via
-    /// `clearWhiteBalance()`. The hardware WB mode is untouched (use "Auto").
+    /// Discards the white balance: automatic white balance returns, and the white level stays.
     func clearWB() {
         let engine = self.engine
         Task { @MainActor in
-            await engine.clearWhiteBalance()
+            do {
+                try await engine.clearWhiteBalance()
+                self.wbMode = .auto
+            } catch {
+                CameraKitLog.error(.engine, "[wb] clearWhiteBalance threw: \(error)")
+            }
+            await self.syncCalibrationState()
+        }
+    }
+
+    /// Discards the white level; the white balance stays.
+    func clearWhiteLevel() {
+        let engine = self.engine
+        Task { @MainActor in
+            do {
+                try await engine.clearWhiteLevel()
+            } catch {
+                CameraKitLog.error(.engine, "[wb] clearWhiteLevel threw: \(error)")
+            }
             await self.syncCalibrationState()
         }
     }
@@ -267,27 +289,45 @@ final class CalibrationViewModel {
         }
     }
 
-    /// Triggers black-point calibration via the engine's `calibrateBlack()`.
+    /// Calibrates black from the patch around a tapped point, as fractions of the frame.
     ///
-    /// linear-normalization-stage: the linear, pre-grade black point. Point the
-    /// camera at a dark field, then tap — the engine reads back the frame, derives
-    /// `mean + k·σ` per channel in linear light, applies + enables the black point.
-    /// Resyncs the `ProcessingViewModel` mirror. On failure (field not dark enough)
-    /// the operator-facing reason is published to `blackPointError` for display.
-    func calibrateBP() {
+    /// A refusal's reason is published to `blackPointError`.
+    func calibrateBP(at point: CGPoint) {
         let engine = self.engine
+        blackPatchPoint = point
+        blackTapArmed = false
         Task { @MainActor in
             self.bpCalibrating = true
             self.blackPointError = nil
             defer { self.bpCalibrating = false }
             do {
-                self.lastBlackPointDebug = try await engine.calibrateBlack()
+                if case .refused(let refusal) = try await engine.calibrateBlackPatch(at: point) {
+                    self.blackPointError = refusal.errorDescription
+                    return
+                }
                 await self.syncCalibrationState()
-            } catch let EngineError.blackPointCalibrationFailed(reason) {
-                self.blackPointError = reason
             } catch {
-                self.blackPointError = "Black-point calibration failed: \(error)"
+                CameraKitLog.error(.engine, "[bp] calibrateBP threw: \(error)")
+                self.blackPointError = "Black calibration failed: \(error)"
             }
+        }
+    }
+
+    /// Discards the black balance; the black level stays.
+    func clearBlackBalance() {
+        let engine = self.engine
+        Task { @MainActor in
+            await engine.clearBlackBalance()
+            await self.syncCalibrationState()
+        }
+    }
+
+    /// Discards the black level; the black balance stays.
+    func clearBlackLevel() {
+        let engine = self.engine
+        Task { @MainActor in
+            await engine.clearBlackLevel()
+            await self.syncCalibrationState()
         }
     }
 
@@ -310,14 +350,4 @@ final class CalibrationViewModel {
         }
     }
 
-    /// Clears the applied black point ("undo") — discards the offsets and refreshes.
-    func clearBP() {
-        let engine = self.engine
-        Task { @MainActor in
-            await engine.clearBlackPoint()
-            self.lastBlackPointDebug = nil
-            self.blackPointError = nil
-            await self.syncCalibrationState()
-        }
-    }
 }

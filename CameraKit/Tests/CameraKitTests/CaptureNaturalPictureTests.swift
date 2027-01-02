@@ -38,6 +38,14 @@ struct CaptureNaturalPictureTests {
             StillPhotoCapture.makeSettings(quality: .quality).photoQualityPrioritization == .quality)
     }
 
+    /// A still is silent when the output supports that.
+    @Test func makeSettingsSuppressesTheShutterSoundOnlyWhenAsked() {
+        #expect(
+            StillPhotoCapture.makeSettings(quality: .speed, suppressesShutterSound: true)
+                .isShutterSoundSuppressionEnabled)
+        #expect(!StillPhotoCapture.makeSettings(quality: .speed).isShutterSoundSuppressionEnabled)
+    }
+
     /// The log line about a photo names the photo's own exposure time and ISO.
     @Test func exposureTextReadsThePhotosMetadata() {
         let exif: [String: Any] = [
