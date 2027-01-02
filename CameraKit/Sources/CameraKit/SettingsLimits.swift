@@ -108,7 +108,33 @@ extension SettingsLimits {
     }
 }
 
+extension AVCaptureDevice {
+    /// The formats that CameraKit opens: full-range 420f, in the camera's order.
+    var fullRangeFormats: [AVCaptureDevice.Format] {
+        formats.filter {
+            CMFormatDescriptionGetMediaSubType($0.formatDescription)
+                == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+        }
+    }
+
+    /// How long a frame lasts at the rate the camera is locked to, or zero while that is not known.
+    var frameDuration: Duration {
+        activeVideoMaxFrameDuration.isNumeric ? .seconds(activeVideoMaxFrameDuration.seconds) : .zero
+    }
+}
+
 extension AVCaptureDevice.Format {
+    /// What the choice of a format depends on.
+    var captureFormat: CaptureFormat {
+        let dimensions = CMVideoFormatDescriptionGetDimensions(formatDescription)
+        return CaptureFormat(
+            size: Size(width: Int(dimensions.width), height: Int(dimensions.height)),
+            frameRates: videoSupportedFrameRateRanges.map {
+                Int($0.minFrameRate.rounded(.down))...Int($0.maxFrameRate.rounded(.down))
+            },
+            isBinned: isVideoBinned, isHDRCapable: isVideoHDRSupported)
+    }
+
     /// Shortest and longest exposure time in nanoseconds, each rounded down.
     var exposureDurationRangeNs: ClosedRange<Int64> {
         // Guard non-finite CMTimes: a non-materialized format (seen under
@@ -130,6 +156,20 @@ extension AVCaptureDevice.Format {
 ///
 /// The caller holds `lockForConfiguration()`; without it they raise `NSGenericException`.
 extension AVCaptureDevice {
+
+    /// Switches global tone mapping on, so that one tone curve applies to the whole picture.
+    ///
+    /// Has to come after every change of the active format or of the session's preset, and after
+    /// the input joins a session: each switches it off. The engine reads it back and warns if it
+    /// is off.
+    func enableGlobalToneMapping() {
+        // Setting it on a format without support raises.
+        guard activeFormat.isGlobalToneMappingSupported else {
+            CameraKitLog.warning(.engine, "the active format does not support global tone mapping")
+            return
+        }
+        isGlobalToneMappingEnabled = true
+    }
 
     func setCustomExposure(durationNs: Int64, iso: Float) throws {
         let format = activeFormat

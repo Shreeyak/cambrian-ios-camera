@@ -30,6 +30,22 @@ Migration-safe decode: old `…v2` blobs predate the normalization fields, and S
 static let identity: ProcessingParameters
 ```
 
+### blackBalance
+
+```swift
+var blackBalance: RgbSample { get }
+```
+
+The black balance: what each channel's black has above `blackLevel`. `CameraEngine.clearBlackBalance()` removes it and keeps `blackLevel`.
+
+### blackLevel
+
+```swift
+var blackLevel: Double { get }
+```
+
+The black level: the part of the black that all channels share, the smallest of the three. `CameraEngine.clearBlackLevel()` removes it and keeps `blackBalance`.
+
 ### blackPointB
 
 ```swift
@@ -54,7 +70,7 @@ var blackPointG: Double
 var blackPointR: Double
 ```
 
-Per-channel linear black point that offsets dark values toward 0 (identity `0`). Folded into the normalization affine `b` term when `blackPointEnabled`. Derived statistically (`mean + blackPointSigmaK·σ`) from a dark field.
+Per-channel black, as light (sRGB-decoded), that is subtracted from each pixel (identity `0`). Folded into the normalization affine `b` term when `blackPointEnabled`. `CameraEngine.calibrateBlackPatch(at:)` measures it. It is the sum of the black level, `blackLevel`, and the black balance, `blackBalance`.
 
 ### brightness
 
@@ -75,6 +91,38 @@ Contrast adjustment in `[-1, 1]`, `0.0` = identity. Linear scale around the 0.5 
 ```swift
 var gamma: Double
 ```
+
+### isBlackBalanceSet
+
+```swift
+var isBlackBalanceSet: Bool { get }
+```
+
+Whether a black balance is set, which a calibration can measure as 0 in every channel.
+
+### isBlackLevelSet
+
+```swift
+var isBlackLevelSet: Bool { get }
+```
+
+Whether a black level is set, which a calibration can measure as 0.
+
+### isWhiteBalanceSet
+
+```swift
+var isWhiteBalanceSet: Bool { get }
+```
+
+Whether colour-cast factors are set, which a calibration can measure as 1.
+
+### isWhiteLevelSet
+
+```swift
+var isWhiteLevelSet: Bool { get }
+```
+
+Whether a white level is set, which a calibration can measure as 1.
 
 ### saturation
 
@@ -120,4 +168,4 @@ var whitePointEnabled: Bool
 var whitePointLevel: Double
 ```
 
-Separate, optional, off by default (phase-contrast grey must not be stretched). Only valid alongside `wbChroma`; folded into the affine `a`.
+White level: one factor on the light of every channel (identity `1`). `CameraEngine.calibrateWhitePatch(at:)` sets it to lift the patch to 200 of 255. It applies with or without `wbChroma`, also in automatic white balance.

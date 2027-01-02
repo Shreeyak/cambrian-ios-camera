@@ -26,7 +26,8 @@ Dart plugin at `v2.0.x` / `v2.1.0`.)
 > .primary` and to stop using `StreamId.natural`.
 
 > [!NOTE]
-> **Upgrading past `v2.2.0`?** See "Changes after v2.2.0" at the end.
+> **Upgrading past `v2.2.0`?** See "Changes after v2.2.0" and the sections after it.
+> `v3.0.0` removes the white calibration calls that this guide names.
 
 ---
 
@@ -348,7 +349,112 @@ These land in `v2.3.0`.
   call that sets them, `restoreWhiteBalance` included.
 - **Dart** receives the same refusals as `CameraErrorCode.settingsConflict`.
 
-## 8. Changes in v2.4.0
+---
+
+## 8. Changes in v3.0.0
+
+### One call for white balance and white level
+
+`calibrateWhite(whitePoint:)` and `calibrateWhite(whitePoint:at:)` are removed. Call
+`calibrateWhitePatch(at:)` with the point the operator tapped; there is no default point.
+In Dart it is `calibrateWhitePatch(x:y:)`.
+
+```swift
+switch try await engine.calibrateWhitePatch(at: point) {
+case .calibrated(let values): show(values.sample.normalizedRegion)
+case .refused(let refusal): show(refusal.errorDescription ?? refusal.message)
+}
+```
+
+- The patch is 0.2 of the image's width by 0.2 of its height, centred on the point and
+  shifted inwards at an edge. `CalibrationSample.region(around:in:)` gives the same rectangle.
+- A refusal is a result, not an error, and changes nothing. Its `code` is `tooBright`,
+  `tooDark`, `noClearPeak`, `coloured` or `noNewPicture`.
+- Pixels with a channel of 250 or more, or 15 or less, are left out. A patch with more than
+  30% of such pixels is refused. Frames that a flickering lamp leaves too dark for this do
+  not count, as long as a quarter of the frames are lit.
+- The balance is the mean light over 1.5 s of capture, at every frame rate. The level lifts
+  the patch's most frequent brightness to 200 of 255, by a factor from 1 to 2.
+- A calibration takes about 2 to 4 s: longer when the gains have to change, and at low
+  frame rates.
+- Every calibration starts from the automatic white balance gains held before the first one.
+- Cancelling the calling `Task` brings back the earlier state.
+
+`CalibrationResult`, `EngineError.whiteBalanceCalibrationFailed` and
+`WhiteBalanceCalibrationFailure` are removed.
+
+### Balance and level are separate
+
+- `clearWhiteBalance()` returns to automatic white balance and keeps the level. It now
+  throws `calibrationInProgress` during a calibration, so call it with `try`.
+- New: `clearWhiteLevel()` removes the level and keeps the balance.
+- The level applies without a balance, also in automatic white balance.
+  `disableWhiteBalance()` leaves it on, and `enableWhitePoint()` needs only a stored level.
+
+### Capture format
+
+- New: `OpenConfiguration.binning` chooses binned or unbinned formats. The default,
+  `.automatic`, opens the same format as before. The frame-rate ranges in
+  `SessionCapabilities` say which are binned (`isBinned`).
+- Global tone mapping (one tone curve for the whole picture) is now on with every format, so
+  pictures differ in levels from v2.x. It also makes `AVCapturePhotoOutput`, which
+  `captureNaturalPicture` uses,
+  [disable all forms of still image fusion](https://developer.apple.com/documentation/avfoundation/avcapturedevice/isglobaltonemappingenabled),
+  so those stills get no automatic stabilization. Read it with `isGlobalToneMappingOn()` (the
+  same name in Dart); in Swift, `SessionCapabilities` and `StreamConfiguration` also report it
+  as `isGlobalToneMappingEnabled`. A camera that does not take it keeps running and sends a
+  non-fatal `configurationFailed` on `errorStream()`.
+- Waits for the camera follow the frame rate, so calls that set gains, focus or exposure
+  allow longer at low frame rates.
+
+---
+
+## 9. Changes in v3.1.0
+
+This release removes `calibrateBlack()`, so code that calls it has to change.
+
+### Black calibration from a tapped patch
+
+Call `calibrateBlackPatch(at:)` with the point the operator tapped, on a spot that should be
+black. In Dart it is `calibrateBlackPatch(x:y:)`.
+
+```swift
+switch try await engine.calibrateBlackPatch(at: point) {
+case .calibrated(let values): show(values.blackLevel, values.blackBalance)
+case .refused(let refusal): show(refusal.errorDescription ?? refusal.message)
+}
+```
+
+- The patch and the refusal handling are those of `calibrateWhitePatch(at:)`. A refusal
+  (`tooBright`, `coloured`, `noNewPicture`) changes nothing.
+- The black of each colour is the 95th percentile of the pixels around the patch's dark
+  brightness peak, with no margin added. Pixels of value 0 count.
+- The white factors of the last white calibration are worked out again whenever the black
+  changes. This also holds for `enableBlackPoint()`, `disableBlackPoint()` and the clears.
+- New: `clearBlackBalance()` and `clearBlackLevel()`, and `ProcessingParameters.blackBalance`
+  and `blackLevel`. `clearBlackPoint()` clears both.
+- New: `isBlackLevelSet`, `isBlackBalanceSet`, `isWhiteBalanceSet` and `isWhiteLevelSet` on
+  `ProcessingParameters`, and in Dart on `CalibrationValues`. Use them instead of comparing
+  values with 0 or 1, which a calibration can measure. `enableBlackPoint()` and
+  `enableWhitePoint()` follow them.
+- `setProcessingParams(.identity)` and the clears unset. To change one value and keep what is
+  set, change it on the value of `currentProcessingParametersSnapshot()`.
+
+Removed: `calibrateBlack()`, `BlackPointDebug`, `BlackPointChannelStats`,
+`EngineError.blackPointCalibrationFailed`, `CameraEngine.calibrationPatchSizePx` (use
+`CalibrationSample.region(around:in:)`), `CalibrationCompute.blackPointDebug` and
+`blackPointOffsets`, and in Dart `CameraErrorCode.calibrationFailed`.
+
+---
+
+## 10. Changes in v3.1.1
+
+Stills play no shutter sound where the iPad allows silence
+(`isShutterSoundSuppressionSupported`). No code has to change.
+
+---
+
+## 11. Changes in v3.2.0
 
 Additive, Swift only; no call site changes.
 

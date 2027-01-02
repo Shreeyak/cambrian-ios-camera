@@ -9,8 +9,8 @@ Assumes you have read [01-overview](01-overview.md).
 `ProcessingParameters` carries the gamma-space color grade applied by the GPU
 pipeline: `ProcessingParameters.brightness`, `ProcessingParameters.contrast`,
 `ProcessingParameters.saturation`, and `ProcessingParameters.gamma`. The
-black level is handled separately, in linear light before the grade, by the
-black point — see [08-calibration](08-calibration.md) (`CameraEngine.calibrateBlack()`).
+black level and the black balance are handled separately, in linear light before the
+grade — see [08-calibration](08-calibration.md) (`CameraEngine.calibrateBlackPatch(at:)`).
 
 Apply them with `CameraEngine.setProcessingParams(_:)`:
 

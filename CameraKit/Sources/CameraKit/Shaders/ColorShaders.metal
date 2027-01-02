@@ -42,9 +42,9 @@ struct ColorUniform {
     //     b = −a · blackPoint                 (so black is subtracted FIRST, then gained)
     //
     // Each op is gated by its own toggle host-side, substituting its identity value
-    // when off (blackPoint→0, chroma→1, level→1); white-point level is additionally
-    // gated by chroma (D4 — "level without chroma" is inert). All-off ⇒ a=1, b=0 and
-    // `normalizeEnabled` is 0 so this block is skipped entirely (see the kernel).
+    // when off (blackPoint→0, chroma→1, level→1). The level does not depend on chroma.
+    // All-off ⇒ a=1, b=0 and `normalizeEnabled` is 0 so this block is skipped entirely
+    // (see the kernel).
     //
     // Individual scalars (NOT float3) so the host/shader byte layout is identical for
     // `setBytes` (no float3 16-byte alignment surprises).
@@ -109,8 +109,8 @@ static inline float3 gradePixel(float3 c, constant ColorUniform& u) {
     //    whole block, leaving `c` untouched. This is the real identity guarantee —
     //    the half-float sRGB round-trip is NOT bit-exact and BT.601 can hand us
     //    out-of-gamut values, so even a "no-op" (a=1,b=0) round-trip would perturb
-    //    pixels. Host sets the gate iff black point OR chroma is on (an orphan white
-    //    point is inert, so it must not trip the gate).
+    //    pixels. Host sets the gate iff black point or chroma is on, or a white-point
+    //    level other than 1.
     if (u.normalizeEnabled != 0) {
         // gamma → linear (c is gamma-encoded R'G'B' from the BT.601 decode pass)
         float3 lin = float3(srgbToLinear(c.r), srgbToLinear(c.g), srgbToLinear(c.b));
@@ -171,6 +171,74 @@ kernel void colorTransform(texture2d<float, access::read>  inTex  [[texture(0)]]
 
     float4 srgb = inTex.read(gid);
     outTex.write(float4(gradePixel(srgb.rgb, u), srgb.a), gid);
+}
+
+// Mirrors `struct PatchUniform` in MetalPipeline.swift.
+struct PatchUniform {
+    uint  originX;        // top-left pixel of the patch
+    uint  originY;
+    float brightValue;    // from this value on, a channel is full or close to it
+    float darkValue;      // below this value, a channel is noise
+    float colouredValue;  // a left-out dark pixel this bright is coloured
+};
+
+// patchStatistics — counts the pixels of a patch of `natural` for a white
+// calibration. `counts` holds, in the order of `PatchStatistics` in
+// PatchStatistics.swift: the pixels left out as bright, dark and coloured; then
+// for the others 1024 bins each of red, green and blue as delivered; then 256
+// bins of BT.601 luma after the corrections `u`.
+//
+// Dispatch: one thread per pixel of the patch. `counts` starts at zero.
+kernel void patchStatistics(texture2d<float, access::read> inTex  [[texture(0)]],
+                            device   atomic_uint*          counts [[buffer(0)]],
+                            constant PatchUniform&         patch  [[buffer(1)]],
+                            constant ColorUniform&         u      [[buffer(2)]],
+                            uint2 gid [[thread_position_in_grid]])
+{
+    float3 c = inTex.read(gid + uint2(patch.originX, patch.originY)).rgb;
+    float high = max3(c.r, c.g, c.b);
+    float low = min3(c.r, c.g, c.b);
+    if (high >= patch.brightValue) {
+        atomic_fetch_add_explicit(&counts[0], 1, memory_order_relaxed);
+        return;
+    }
+    if (low < patch.darkValue) {
+        uint reason = high < patch.colouredValue ? 1 : 2;
+        atomic_fetch_add_explicit(&counts[reason], 1, memory_order_relaxed);
+        return;
+    }
+    uint3 bins = uint3(round(clamp(c, 0.0, 1.0) * 1023.0));
+    atomic_fetch_add_explicit(&counts[3 + bins.r], 1, memory_order_relaxed);
+    atomic_fetch_add_explicit(&counts[3 + 1024 + bins.g], 1, memory_order_relaxed);
+    atomic_fetch_add_explicit(&counts[3 + 2048 + bins.b], 1, memory_order_relaxed);
+    float luma = dot(gradePixel(c, u), float3(0.299, 0.587, 0.114));
+    uint lumaBin = uint(round(clamp(luma, 0.0f, 1.0f) * 255.0f));
+    atomic_fetch_add_explicit(&counts[3 + 3072 + lumaBin], 1, memory_order_relaxed);
+}
+
+// blackStatistics — counts the pixels of a patch of `natural` for a black
+// calibration. `counts` holds, in the order of `BlackStatistics` in
+// BlackStatistics.swift: 256 bins of BT.601 luma of every pixel as delivered;
+// then for each luma below 74 (64 + the reach of a peak) 256 bins each of red,
+// green and blue.
+//
+// Dispatch: one thread per pixel of the patch. `counts` starts at zero.
+kernel void blackStatistics(texture2d<float, access::read> inTex  [[texture(0)]],
+                            device   atomic_uint*          counts [[buffer(0)]],
+                            constant uint2&                origin [[buffer(1)]],
+                            uint2 gid [[thread_position_in_grid]])
+{
+    float3 c = clamp(inTex.read(gid + origin).rgb, 0.0, 1.0);
+    uint luma = uint(round(dot(c, float3(0.299, 0.587, 0.114)) * 255.0f));
+    atomic_fetch_add_explicit(&counts[luma], 1, memory_order_relaxed);
+    if (luma >= 74) {
+        return;
+    }
+    uint3 bins = uint3(round(c * 255.0f));
+    uint row = 256 + luma * 768;
+    atomic_fetch_add_explicit(&counts[row + bins.r], 1, memory_order_relaxed);
+    atomic_fetch_add_explicit(&counts[row + 256 + bins.g], 1, memory_order_relaxed);
+    atomic_fetch_add_explicit(&counts[row + 512 + bins.b], 1, memory_order_relaxed);
 }
 
 // ---------------------------------------------------------------------------
@@ -327,27 +395,4 @@ kernel void yuvGradedFused(
     if (kWritePacked) {
         packedTex.write(clamp(float4(grd, nat.a), 0.0, 1.0), gid);
     }
-}
-
-// Copies the centered `dst`-sized square window of `src` into `dst`, so
-// black-point calibration can read back only the sampled neighborhood (the
-// center patch plus its surrounding context) instead of the full
-// multi-megapixel frame. `dst` is square and centered on `src`'s geometric
-// center. This is a kernel *read* at an offset (not a blit), so it is safe on
-// the IOSurface-backed lane textures regardless of the offset.
-kernel void extractCenterRegion(
-    texture2d<float, access::read>  src [[texture(0)]],
-    texture2d<float, access::write> dst [[texture(1)]],
-    uint2 gid [[thread_position_in_grid]]
-) {
-    uint sw = dst.get_width();
-    uint sh = dst.get_height();
-    if (gid.x >= sw || gid.y >= sh) {
-        return;
-    }
-    int cx = int(src.get_width()) / 2;
-    int cy = int(src.get_height()) / 2;
-    int sx = clamp(cx - int(sw) / 2 + int(gid.x), 0, int(src.get_width()) - 1);
-    int sy = clamp(cy - int(sh) / 2 + int(gid.y), 0, int(src.get_height()) - 1);
-    dst.write(src.read(uint2(uint(sx), uint(sy))), gid);
 }

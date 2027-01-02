@@ -1,9 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:cambrian_ios_camera/cambrian_ios_camera.dart';
 
-/// Modal dialog with white-balance + black-point buttons. White balance shows
-/// the most-recent `CalibrationResult`; black point shows a success/failure
-/// message (it returns nothing, throwing on failure).
+/// Modal dialog for clearing the calibrations. White and black are calibrated by
+/// tapping and long-pressing the preview.
 class CalibrationDialog extends StatefulWidget {
   final CameraEngine engine;
   const CalibrationDialog({super.key, required this.engine});
@@ -17,50 +16,22 @@ class CalibrationDialog extends StatefulWidget {
 }
 
 class _CalibrationDialogState extends State<CalibrationDialog> {
-  CalibrationResult? _last;
-  String? _lastKind;
   String? _message;
   bool _busy = false;
 
-  Future<void> _doWB() async {
+  Future<void> _run(Future<void> Function() action, String done) async {
     setState(() {
       _busy = true;
       _message = null;
     });
     try {
-      final r = await widget.engine.calibrateWhite();
-      if (mounted) {
-        setState(() {
-          _last = r;
-          _lastKind = 'White balance';
-        });
-      }
-    } finally {
-      // Always clear _busy, even if calibration threw — otherwise the spinner
-      // hangs and both buttons stay disabled forever.
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  Future<void> _doBlack() async {
-    setState(() {
-      _busy = true;
-      _message = null;
-    });
-    try {
-      await widget.engine.calibrateBlack();
-      if (mounted) {
-        setState(() {
-          _last = null;
-          _lastKind = null;
-          _message = 'Black point calibrated.';
-        });
-      }
+      await action();
+      if (mounted) setState(() => _message = done);
     } on CameraException catch (e) {
-      if (mounted) {
-        setState(() => _message = 'Black point failed: ${e.message}');
-      }
+      if (mounted) setState(() => _message = 'Failed: ${e.message}');
     } finally {
+      // Always clear _busy, even if the call threw — otherwise the spinner
+      // hangs and the buttons stay disabled forever.
       if (mounted) setState(() => _busy = false);
     }
   }
@@ -69,18 +40,36 @@ class _CalibrationDialogState extends State<CalibrationDialog> {
   Widget build(BuildContext context) => AlertDialog(
         title: const Text('Calibration'),
         content: Column(mainAxisSize: MainAxisSize.min, children: [
+          const Text('Tap a white area of the preview to calibrate white.\n'
+              'Long-press a black area to calibrate black.'),
           if (_busy) const CircularProgressIndicator(),
-          if (!_busy && _last != null)
-            _ResultView(kind: _lastKind!, r: _last!),
           if (!_busy && _message != null) Text(_message!),
           const SizedBox(height: 16),
-          Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
-            FilledButton(
-                onPressed: _busy ? null : _doWB,
-                child: const Text('White balance')),
-            FilledButton(
-                onPressed: _busy ? null : _doBlack,
-                child: const Text('Black point')),
+          Wrap(spacing: 8, runSpacing: 8, children: [
+            OutlinedButton(
+                onPressed: _busy
+                    ? null
+                    : () => _run(widget.engine.clearBlackBalance,
+                        'Black balance cleared.'),
+                child: const Text('Clear black balance')),
+            OutlinedButton(
+                onPressed: _busy
+                    ? null
+                    : () => _run(widget.engine.clearBlackLevel,
+                        'Black level cleared.'),
+                child: const Text('Clear black level')),
+            OutlinedButton(
+                onPressed: _busy
+                    ? null
+                    : () => _run(widget.engine.clearWhiteBalance,
+                        'White balance cleared.'),
+                child: const Text('Clear balance')),
+            OutlinedButton(
+                onPressed: _busy
+                    ? null
+                    : () => _run(widget.engine.clearWhiteLevel,
+                        'White level cleared.'),
+                child: const Text('Clear level')),
           ]),
         ]),
         actions: [
@@ -89,20 +78,4 @@ class _CalibrationDialogState extends State<CalibrationDialog> {
               child: const Text('Close'))
         ],
       );
-}
-
-class _ResultView extends StatelessWidget {
-  final String kind;
-  final CalibrationResult r;
-  const _ResultView({required this.kind, required this.r});
-  @override
-  Widget build(BuildContext context) =>
-      Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Text(
-            '$kind — ${r.converged ? "converged" : "did not converge"} in ${r.iterations} iter'),
-        Text(
-            'Before: R=${r.before.r.toStringAsFixed(3)} G=${r.before.g.toStringAsFixed(3)} B=${r.before.b.toStringAsFixed(3)}'),
-        Text(
-            'After:  R=${r.after.r.toStringAsFixed(3)} G=${r.after.g.toStringAsFixed(3)} B=${r.after.b.toStringAsFixed(3)}'),
-      ]);
 }

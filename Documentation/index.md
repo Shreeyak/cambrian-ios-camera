@@ -27,7 +27,7 @@ Read [Overview](guides/01-overview.md) then [Getting started](guides/02-getting-
 - [Capturing stills and video](guides/05-capturing-stills-and-video.md) — Two ways to capture a graded still, recording, output paths, and saving to Photos.
 - [Controlling the camera](guides/06-controlling-the-camera.md) — Exposure, focus, white balance, zoom, resolution, and region-of-interest crop, bounded by capabilities.
 - [Image processing](guides/07-image-processing.md) — GPU color adjustments applied to all delivered color output.
-- [Calibration](guides/08-calibration.md) — White- and black-balance calibration and reading the result.
+- [Calibration](guides/08-calibration.md) — White calibration of a tapped patch, and black-point calibration.
 - [Observing state and errors](guides/09-observing-state-and-errors.md) — The event streams, session state, errors, and automatic recovery.
 - [Advanced: zero-copy consumers](guides/10-advanced-zero-copy-consumers.md) — Opt-in zero-copy frame consumption from Swift or native code.
 
@@ -113,11 +113,11 @@ Adjust brightness, contrast, saturation, black level, and gamma applied to all d
 
 [Image processing](guides/07-image-processing.md)
 
-### CAPABILITY: White- and black-balance calibration
+### CAPABILITY: White and black calibration
 
 #### What it does
 
-Run gray-world white-balance and black-balance calibration and read the result.
+Calibrate white balance and white level from a tapped patch, or the black point, and read the result.
 
 #### Where it's documented
 

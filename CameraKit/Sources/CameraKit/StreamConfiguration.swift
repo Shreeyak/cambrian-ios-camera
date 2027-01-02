@@ -9,9 +9,12 @@ import Foundation
 public struct StreamConfiguration: Sendable, Hashable {
     public let activeCaptureResolution: Size
     public let activeCropRegion: Rect
+    /// As `SessionCapabilities.isGlobalToneMappingEnabled`.
+    public let isGlobalToneMappingEnabled: Bool
 
-    public init(activeCaptureResolution: Size, activeCropRegion: Rect) {
+    public init(activeCaptureResolution: Size, activeCropRegion: Rect, isGlobalToneMappingEnabled: Bool = false) {
         self.activeCaptureResolution = activeCaptureResolution
         self.activeCropRegion = activeCropRegion
+        self.isGlobalToneMappingEnabled = isGlobalToneMappingEnabled
     }
 }

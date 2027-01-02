@@ -1,6 +1,7 @@
 {
   "enabledPlugins": {
-    "all-ios-skills@swift-ios-skills": true
+    "all-ios-skills@swift-ios-skills": true,
+    "impeccable@claude-community": true
   },
   "respectGitignore": false
 }

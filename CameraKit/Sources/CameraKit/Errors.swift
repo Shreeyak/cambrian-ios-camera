@@ -87,31 +87,14 @@ public enum EngineError: Error, Sendable {
     /// touching white balance, and during a calibration `setResolution(...)`)
     /// must not race with it. Phase-2 design §2b concurrency contract.
     case calibrationInProgress
-    /// A `calibrateBlack()` call could not derive a valid black point — the
-    /// sampled patch was not dark enough (too few near-black pixels). The
-    /// `reason` is operator-facing (e.g. "point at a uniformly dark field").
-    case blackPointCalibrationFailed(reason: String)
-    /// A `calibrateWhite()` call could not sample a patch.
-    ///
-    /// Choose a message or an action by `cause`. The `reason` is a full sentence for
-    /// the operator.
-    case whiteBalanceCalibrationFailed(cause: WhiteBalanceCalibrationFailure, reason: String)
     /// `enableWhiteBalance()` / `enableWhitePoint()` was called before a white
-    /// reference was calibrated (or while white balance is in auto, where a
+    /// patch was calibrated (or, for the white balance, while it is in auto, where a
     /// software residual can't sit on moving hardware gains). Run
-    /// `calibrateWhite()` first.
+    /// `calibrateWhitePatch(at:)` first.
     case whiteBalanceNotCalibrated
-    /// `enableBlackPoint()` was called before a dark field was calibrated (the
-    /// stored offsets are still identity). Run `calibrateBlack()` first.
+    /// `enableBlackPoint()` was called while neither a black level nor a black
+    /// balance is set. Run `calibrateBlackPatch(at:)` first.
     case blackPointNotCalibrated
-}
-
-/// Why `calibrateWhite()` could not sample a patch.
-public enum WhiteBalanceCalibrationFailure: String, Sendable, Hashable, CaseIterable {
-    /// The camera delivered no new frame to sample.
-    case noFreshFrame
-    /// A coordinate of the sample point is not a number.
-    case invalidPoint
 }
 
 // MARK: - LocalizedError (Task #1 — full sweep)
@@ -159,17 +142,10 @@ extension EngineError: LocalizedError {
             return "The output path is outside the app's sandbox and can't be written: \(url.path)"
         case .calibrationInProgress:
             return "A calibration is in progress — try again once it finishes."
-        case .blackPointCalibrationFailed(let reason),
-            .whiteBalanceCalibrationFailed(_, let reason):
-            return reason
         case .whiteBalanceNotCalibrated:
-            return
-                "White balance isn't calibrated. Point at a white field and run "
-                + "white-balance calibration before enabling white balance or white point."
+            return "White isn't calibrated. Point at blank glass and calibrate before enabling it."
         case .blackPointNotCalibrated:
-            return
-                "Black point isn't calibrated. Point at a dark field and run "
-                + "black-point calibration before enabling the black point."
+            return "Black isn't calibrated. Tap a dark spot to calibrate it before enabling it."
         }
     }
 }

@@ -123,51 +123,6 @@ struct Stage04Tests {
         #expect(loaded == p)
     }
 
-    // MARK: - Test 3 — 04:center-patch-trimmed-mean
-
-    /// Inject a uniform fill into naturalTex (R=0.4, G=0.6, B=0.2).
-    ///
-    /// dispatchCenterPatchOnNatural returns (0.4, 0.6, 0.2) within ULP.
-    /// Then inject 5% outliers; trimmed mean discards them. Samples the NATURAL
-    /// tap — the processed-patch entry point was removed with `sampleCenterPatch`;
-    /// the trimmed-mean sampler (`dispatchCenterPatch(on:)`) is the same code, and
-    /// natural is the texture calibration actually samples.
-    @Test func centerPatchTrimmedMean() async throws {
-        let device = try #require(MTLCreateSystemDefaultDevice())
-        let size = Size(width: 256, height: 256)  // > centerPatchSizePx so center fits
-        let pipeline = try MetalPipeline(device: device, captureSize: size, gateOpen: true)
-
-        // Dequeue a natural buffer from the pool, fill it, then install it as latest.
-        let (pBuf1, pTex1) = try pipeline.texturePoolForTest.dequeuePoolTexture(
-            pool: pipeline.naturalPoolForTest, width: size.width, height: size.height)
-
-        // Uniform fill — trimmed mean exactly equals the fill value.
-        try fillBufferUniform(pBuf1, r: 0.4, g: 0.6, b: 0.2, a: 1.0)
-        pipeline.setLatestNaturalForTest(texture: pTex1)
-        let s1 = try await pipeline.dispatchCenterPatchOnNatural()
-        #expect(abs(s1.r - 0.4) < 1e-3)
-        #expect(abs(s1.g - 0.6) < 1e-3)
-        #expect(abs(s1.b - 0.2) < 1e-3)
-
-        // Outliers test: 95% of pixels at 0.5, 5% at 1.0. The patch on a
-        // 256×256 capture is 16×16 = 256 samples (see scaledCenterPatchSize),
-        // trim = Int(256 * centerPatchTrimRatio) = Int(256 * 0.075) = 19
-        // discarded from each end. 5% of 256 ≈ 13 outliers — the high-end
-        // trim eats all of them and an extra slice of 0.5s, while the
-        // low-end trim drops 19 more 0.5s. Mean of the remaining 218
-        // samples is exactly 0.5. outlierFraction must stay strictly below
-        // centerPatchTrimRatio (with a stride-placement safety margin) or
-        // residual outliers leak through and the mean drifts.
-        let (pBuf2, pTex2) = try pipeline.texturePoolForTest.dequeuePoolTexture(
-            pool: pipeline.naturalPoolForTest, width: size.width, height: size.height)
-        try fillBufferWithOutliers(pBuf2, base: 0.5, outlier: 1.0, outlierFraction: 0.05)
-        pipeline.setLatestNaturalForTest(texture: pTex2)
-        let s2 = try await pipeline.dispatchCenterPatchOnNatural()
-        #expect(abs(s2.r - 0.5) < 1e-3)
-        #expect(abs(s2.g - 0.5) < 1e-3)
-        #expect(abs(s2.b - 0.5) < 1e-3)
-    }
-
     // MARK: - Test 4 — 04:set-crop-region-true-crop
 
     /// P2a true crop: a pipeline built with a crop region carries the crop
@@ -291,14 +246,9 @@ struct Stage04Tests {
             pool: pipeline.processedPoolForTest, width: size.width, height: size.height)
         pipeline.setLatestProcessedForTest(buffer: pBuf, texture: pTex)
 
-        // a = chroma·level = 1·2 = 2; b = −a·bp = −2·0.05 = −0.1 (blackPoint).
-        // White point is gated by chroma (D4: "level without chroma" is inert), so
-        // enable chroma (identity 1·) alongside the level to realize the gain of 2.
+        // a = level = 2; b = −a·bp = −2·0.05 = −0.1 (blackPoint).
+        // The level applies on its own, without a colour-cast correction.
         var params = ProcessingParameters.identity
-        params.wbChromaEnabled = true
-        params.wbChromaR = 1.0
-        params.wbChromaG = 1.0
-        params.wbChromaB = 1.0
         params.whitePointEnabled = true
         params.whitePointLevel = 2.0
         params.blackPointEnabled = true
@@ -416,8 +366,8 @@ struct Stage04Tests {
                 let p = testCase.params
                 // Independent per-channel a/b — re-derive the HOST composition (D2/D4)
                 // in Double, so this reference also validates ColorUniform.init, not
-                // just the shader. level is gated by chroma; b = −a·blackPoint.
-                let level = (p.whitePointEnabled && p.wbChromaEnabled) ? p.whitePointLevel : 1.0
+                // just the shader. b = −a·blackPoint.
+                let level = p.whitePointEnabled ? p.whitePointLevel : 1.0
                 func ab(_ chroma: Double, _ bp: Double) -> (a: Double, b: Double) {
                     let a = (p.wbChromaEnabled ? chroma : 1.0) * level
                     let b = -a * (p.blackPointEnabled ? bp : 0.0)
@@ -816,39 +766,6 @@ struct Stage04Tests {
                 withBytes: $0.baseAddress!, bytesPerRow: cw * 2)
         }
         return (yTex, cbcrTex, Float(yByte) / 255, Float(cbByte) / 255, Float(crByte) / 255)
-    }
-
-    /// Writes a uniform `base` fill, then overwrites a fraction of pixels
-    /// with `outlier` value (used to verify trimmed-mean discard).
-    private func fillBufferWithOutliers(
-        _ buffer: CVPixelBuffer,
-        base: Float, outlier: Float,
-        outlierFraction: Double
-    ) throws {
-        try fillBufferUniform(buffer, r: base, g: base, b: base, a: 1.0)
-        CVPixelBufferLockBaseAddress(buffer, [])
-        defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
-        let width = CVPixelBufferGetWidth(buffer)
-        let height = CVPixelBufferGetHeight(buffer)
-        let bytesPerRow = CVPixelBufferGetBytesPerRow(buffer)
-        guard let base0 = CVPixelBufferGetBaseAddress(buffer) else { return }
-        let outlierPx = packHalfRGBA(r: outlier, g: outlier, b: outlier, a: 1.0)
-        let total = width * height
-        let outlierCount = Int(Double(total) * outlierFraction)
-        // Sprinkle outliers uniformly across the image — every Nth pixel.
-        let stride = max(1, total / max(outlierCount, 1))
-        var writes = 0
-        for i in Swift.stride(from: 0, to: total, by: stride) where writes < outlierCount {
-            let y = i / width
-            let x = i % width
-            let row = base0.advanced(by: y * bytesPerRow)
-                .assumingMemoryBound(to: UInt16.self)
-            row[x * 4 + 0] = outlierPx.r
-            row[x * 4 + 1] = outlierPx.g
-            row[x * 4 + 2] = outlierPx.b
-            row[x * 4 + 3] = outlierPx.a
-            writes += 1
-        }
     }
 
     /// Reads the (R, G, B, A) at the center pixel of an RGBA16F IOSurface buffer.

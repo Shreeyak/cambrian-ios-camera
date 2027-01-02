@@ -74,7 +74,6 @@ enum CameraErrorCode {
   invalidState,
   hardwareError,
   notOpen, // Adapter-injected — represents EngineError.notOpen, not an ErrorCode.
-  calibrationFailed, // Adapter-injected — a calibrate*() couldn't complete (e.g. black point: field not dark enough).
 }
 
 // ─── VALUE TYPES ────────────────────────────────────────────────────────────
@@ -278,17 +277,121 @@ class RgbSample {
   double b;
 }
 
-class CalibrationResult {
-  CalibrationResult({
-    required this.before,
-    required this.after,
-    required this.converged,
-    required this.iterations,
+enum WhiteRefusalCode {
+  tooBright,
+  tooDark,
+  noClearPeak,
+  coloured,
+  noNewPicture,
+}
+
+/// The values that one patch gave, and where it was, in output pixels.
+class WhiteCalibration {
+  WhiteCalibration({
+    required this.gainR,
+    required this.gainG,
+    required this.gainB,
+    required this.chroma,
+    required this.level,
+    required this.spot,
+    required this.peak,
+    required this.gainChanges,
+    required this.patch,
   });
-  RgbSample before;
-  RgbSample after;
-  bool converged;
-  int iterations;
+  double gainR;
+  double gainG;
+  double gainB;
+  RgbSample chroma;
+  double level;
+  RgbSample spot;
+  double peak;
+  int gainChanges;
+  PRect patch;
+}
+
+/// Why a white calibration changed nothing, in words for the operator.
+class WhiteCalibrationRefusal {
+  WhiteCalibrationRefusal({
+    required this.code,
+    required this.message,
+    required this.advice,
+  });
+  WhiteRefusalCode code;
+  String message;
+  String advice;
+}
+
+/// Exactly one of the two is set.
+class WhiteCalibrationResult {
+  WhiteCalibrationResult({this.calibration, this.refusal});
+  WhiteCalibration? calibration;
+  WhiteCalibrationRefusal? refusal;
+}
+
+enum BlackRefusalCode {
+  tooBright,
+  coloured,
+  noNewPicture,
+}
+
+/// The black that one patch gave, in camera values from 0 to 1, the white
+/// factors worked out again for it, and where the patch was, in output pixels.
+class BlackCalibration {
+  BlackCalibration({
+    required this.black,
+    required this.peak,
+    required this.whiteChroma,
+    required this.whiteLevel,
+    required this.patch,
+  });
+  RgbSample black;
+  double peak;
+  RgbSample whiteChroma;
+  double whiteLevel;
+  PRect patch;
+}
+
+/// Why a black calibration changed nothing, in words for the operator.
+class BlackCalibrationRefusal {
+  BlackCalibrationRefusal({
+    required this.code,
+    required this.message,
+    required this.advice,
+  });
+  BlackRefusalCode code;
+  String message;
+  String advice;
+}
+
+/// Exactly one of the two is set.
+class BlackCalibrationResult {
+  BlackCalibrationResult({this.calibration, this.refusal});
+  BlackCalibration? calibration;
+  BlackCalibrationRefusal? refusal;
+}
+
+/// The calibration values that are stored now. The black values are in linear
+/// light. The `is…Set` fields say which of them are set: a calibration can
+/// measure a black of 0 and white factors of 1.
+class CalibrationValues {
+  CalibrationValues({
+    required this.blackLevel,
+    required this.blackBalance,
+    required this.whiteChroma,
+    required this.whiteLevel,
+    required this.isBlackLevelSet,
+    required this.isBlackBalanceSet,
+    required this.isWhiteBalanceSet,
+    required this.isWhiteLevelSet,
+  });
+  double blackLevel;
+  RgbSample blackBalance;
+  RgbSample whiteChroma;
+  double whiteLevel;
+  bool isBlackLevelSet;
+  bool isBlackBalanceSet;
+  bool isWhiteBalanceSet;
+  bool isWhiteLevelSet;
 }
 
 class CameraError {
@@ -318,6 +421,8 @@ abstract class CameraEngineHostApi {
   CameraSettings? currentSettings();
   @async
   ProcessingParameters? currentProcessingParameters();
+  @async
+  bool isGlobalToneMappingOn();
 
   // Control
   @async
@@ -343,25 +448,23 @@ abstract class CameraEngineHostApi {
 
   // Calibration
   //
-  // calibrateWhite samples a white field, locks the hardware gains, and
-  // derives + enables the WB chroma residual and — when [whitePoint] is true —
-  // the white-point level (brightfield). Every field is accepted. Throws
-  // CameraErrorCode.calibrationFailed when the camera delivers no new frame.
+  // calibrateWhitePatch measures white balance and white level from the patch
+  // centred on (x, y), fractions of the delivered frame. A refusal is a result,
+  // not an error, and changes nothing.
   @async
-  CalibrationResult calibrateWhite(bool whitePoint);
+  WhiteCalibrationResult calibrateWhitePatch(double x, double y);
 
-  /// Calibrate the linear black point from a dark field. Returns nothing on
-  /// success; throws (CameraErrorCode.calibrationFailed) when the field isn't
-  /// dark enough. Replaces the removed calibrateBlackBalance.
+  // calibrateBlackPatch measures black level and black balance from the same
+  // kind of patch, on a spot that should be black.
   @async
-  void calibrateBlack();
+  BlackCalibrationResult calibrateBlackPatch(double x, double y);
+  @async
+  CalibrationValues? calibrationValues();
 
   // Calibration toggles — flip the stored coefficients on/off without resampling.
   // enable* throw CameraErrorCode.invalidState when the matching calibration has
-  // not run; disable*/clear* never throw. White point is gated to white balance:
-  // enableWhitePoint requires WB active, and disableWhiteBalance also turns the
-  // white point off. clear* discard the stored coefficients (a re-calibrate is
-  // then required).
+  // not run. White balance and white level are switched and cleared separately.
+  // clear* discard the stored coefficients (a re-calibrate is then required).
   @async
   void enableWhiteBalance();
   @async
@@ -373,11 +476,17 @@ abstract class CameraEngineHostApi {
   @async
   void clearWhiteBalance();
   @async
+  void clearWhiteLevel();
+  @async
   void enableBlackPoint();
   @async
   void disableBlackPoint();
   @async
   void clearBlackPoint();
+  @async
+  void clearBlackBalance();
+  @async
+  void clearBlackLevel();
 
   // Texture bridge
   @async

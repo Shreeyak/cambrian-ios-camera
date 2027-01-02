@@ -154,6 +154,12 @@ class CameraEngine {
   Future<g.ProcessingParameters?> currentProcessingParameters() =>
       _guard(_api.currentProcessingParameters);
 
+  /// Whether global tone mapping (one tone curve for the whole picture) is on.
+  ///
+  /// The camera switches it on with every format; there is no setter. `false`
+  /// while no camera is open.
+  Future<bool> isGlobalToneMappingOn() => _guard(_api.isGlobalToneMappingOn);
+
   // MARK: - Streams
 
   /// The camera's state changes.
@@ -250,44 +256,54 @@ class CameraEngine {
 
   // MARK: - Calibration
 
-  /// Calibrate white balance from a white field.
+  /// Calibrate white balance and white level from the patch centred on
+  /// ([x], [y]), fractions of the delivered frame from its top-left corner.
   ///
-  /// Locks the hardware gains and derives + enables the WB chroma residual and,
-  /// when [whitePoint] is true (brightfield, the default), the white-point level.
-  /// Every field is accepted, also a dark or clipped one. Throws a [CameraException]
-  /// with [CameraErrorCode.calibrationFailed] when the camera delivers no new frame.
-  Future<g.CalibrationResult> calibrateWhite({bool whitePoint = true}) =>
-      _guard(() => _api.calibrateWhite(whitePoint));
+  /// The result holds either the values now in force or a refusal, with a message
+  /// for the operator; a refusal changes nothing. It takes about 2 to 4 seconds.
+  Future<g.WhiteCalibrationResult> calibrateWhitePatch({
+    required double x,
+    required double y,
+  }) =>
+      _guard(() => _api.calibrateWhitePatch(x, y));
 
-  /// Calibrate the linear black point from a dark field.
-  ///
-  /// Point the camera at a uniformly dark/black field, then call this. Completes
-  /// with no value on success. Throws a [CameraException] with
-  /// [CameraErrorCode.calibrationFailed] (the message explains why — e.g. the
-  /// field wasn't dark enough) when a valid black point can't be derived.
-  /// Replaces the removed `calibrateBlackBalance`.
-  Future<void> calibrateBlack() => _guard(_api.calibrateBlack);
+  /// Calibrate black level and black balance from the patch centred on
+  /// ([x], [y]), fractions of the delivered frame, on a spot that should be
+  /// black. A refusal is a result, not an error, and changes nothing.
+  Future<g.BlackCalibrationResult> calibrateBlackPatch({
+    required double x,
+    required double y,
+  }) =>
+      _guard(() => _api.calibrateBlackPatch(x, y));
+
+  /// The stored black values and white factors, or `null` before there are any
+  /// processing parameters. A black calibration or a clear changes the white
+  /// factors too.
+  Future<g.CalibrationValues?> calibrationValues() =>
+      _guard(_api.calibrationValues);
 
   // Calibration toggles — flip the stored coefficients without resampling.
   // `enable*` throw a [CameraException] ([CameraErrorCode.invalidState]) when the
-  // matching calibration hasn't run; `disable*`/`clear*` never throw. White point
-  // is gated to white balance (enable white point needs WB active;
-  // [disableWhiteBalance] also turns the white point off).
+  // matching calibration hasn't run. White balance and white level are switched
+  // and cleared separately.
 
   /// Re-enable the stored WB chroma correction (throws if never calibrated).
   Future<void> enableWhiteBalance() => _guard(_api.enableWhiteBalance);
 
-  /// Disable the WB chroma correction (also disables the white point).
+  /// Disable the WB chroma correction.
   Future<void> disableWhiteBalance() => _guard(_api.disableWhiteBalance);
 
-  /// Enable the stored white-point level (requires WB active; throws otherwise).
+  /// Enable the stored white level (throws if there is none).
   Future<void> enableWhitePoint() => _guard(_api.enableWhitePoint);
 
-  /// Disable the white-point level (keeps the WB chroma correction).
+  /// Disable the white level.
   Future<void> disableWhitePoint() => _guard(_api.disableWhitePoint);
 
-  /// Discard the stored WB coefficients (a re-calibrate is then required).
+  /// Discard the white balance: automatic white balance returns, the level stays.
   Future<void> clearWhiteBalance() => _guard(_api.clearWhiteBalance);
+
+  /// Discard the white level; the white balance stays.
+  Future<void> clearWhiteLevel() => _guard(_api.clearWhiteLevel);
 
   /// Re-enable the stored black point (throws if never calibrated).
   Future<void> enableBlackPoint() => _guard(_api.enableBlackPoint);
@@ -295,8 +311,14 @@ class CameraEngine {
   /// Disable the black point (keeps the stored offsets).
   Future<void> disableBlackPoint() => _guard(_api.disableBlackPoint);
 
-  /// Discard the stored black point (a re-calibrate is then required).
+  /// Discard the black level and the black balance.
   Future<void> clearBlackPoint() => _guard(_api.clearBlackPoint);
+
+  /// Discard the black balance; the black level stays.
+  Future<void> clearBlackBalance() => _guard(_api.clearBlackBalance);
+
+  /// Discard the black level; the black balance stays.
+  Future<void> clearBlackLevel() => _guard(_api.clearBlackLevel);
 
   // MARK: - Texture bridge
 

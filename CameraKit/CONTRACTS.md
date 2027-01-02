@@ -65,30 +65,131 @@ let resumed = ManagedAtomic<Bool>(false)
 let resumeOnce: @Sendable () -> Void = {
 ```
 
-## File: CameraKit/Sources/CameraKit/BlackPointDebug.swift
+## File: CameraKit/Sources/CameraKit/BlackCalibration.swift
 ```swift
-public struct BlackPointChannelStats: Sendable, Hashable {
+public enum BlackCalibrationResult: Sendable, Hashable {
 ⋮----
-public let offsetLinear: Double
+public struct BlackCalibration: Sendable, Hashable {
 ⋮----
-public let meanGamma: Double
+public let black: RgbSample
 ⋮----
-public let minGamma: Double
+public let peak: Double
 ⋮----
-public let maxGamma: Double
+public let whiteChroma: RgbSample
 ⋮----
-public init(offsetLinear: Double, meanGamma: Double, minGamma: Double, maxGamma: Double) {
+public let whiteLevel: Double
 ⋮----
-public struct BlackPointDebug: Sendable {
+public let sample: CalibrationSample
 ⋮----
-public let keptCount: Int
+public var blackLevel: Double { min(black.r, black.g, black.b) }
 ⋮----
-public let totalCount: Int
-public let r: BlackPointChannelStats
-public let g: BlackPointChannelStats
-public let b: BlackPointChannelStats
+public var blackBalance: RgbSample {
 ⋮----
 public init(
+⋮----
+public struct BlackCalibrationRefusal: Error, Sendable, Hashable, LocalizedError {
+public enum Code: String, Sendable, Hashable, CaseIterable {
+⋮----
+public let code: Code
+⋮----
+public init(code: Code) {
+⋮----
+public var message: String {
+⋮----
+public var advice: String {
+⋮----
+public var errorDescription: String? { "\(message) \(advice)" }
+```
+
+## File: CameraKit/Sources/CameraKit/BlackStatistics.swift
+```swift
+struct BlackStatistics: Sendable {
+⋮----
+static let peakLimit = 64
+⋮----
+static let colourRows = peakLimit + LumaPeak.reach
+static let bins = 256
+⋮----
+static let counterCount = bins + colourRows * 3 * bins
+⋮----
+static let leastShare = 0.05
+⋮----
+static let percentile = 95
+⋮----
+let counters: [Int]
+⋮----
+init(counters: [Int]) {
+⋮----
+var darkPeak: DarkPeak? {
+let luma = Array(counters[0..<Self.bins])
+let total = luma.reduce(0, +)
+⋮----
+let smooth = LumaPeak.smoothed(luma)
+var best: Int?
+⋮----
+let near = luma[max(0, bin - LumaPeak.reach)...(bin + LumaPeak.reach)].reduce(0, +)
+⋮----
+let rows = max(0, best - LumaPeak.reach)...(best + LumaPeak.reach)
+func black(_ channel: Int) -> Int {
+var histogram = [Int](repeating: 0, count: Self.bins)
+⋮----
+let start = Self.bins + (row * 3 + channel) * Self.bins
+⋮----
+let rank = (histogram.reduce(0, +) * Self.percentile + 99) / 100
+var sum = 0
+⋮----
+struct DarkPeak: Sendable, Hashable {
+let value: Int
+let red: Int
+let green: Int
+let blue: Int
+⋮----
+struct BlackSearch: Sendable {
+⋮----
+static let leastBandFrames = 3
+⋮----
+static let highestBlack = 64
+⋮----
+static let widestSpread = 30
+⋮----
+private var found: [DarkPeak] = []
+private var frames = 0
+⋮----
+mutating func take(_ peak: DarkPeak?) {
+⋮----
+func result() throws -> DarkPeak {
+func brightness(_ peak: DarkPeak) -> (Int, Int) { (peak.value, peak.red + peak.green + peak.blue) }
+let chosen: DarkPeak?
+⋮----
+let colours = [chosen.red, chosen.green, chosen.blue]
+⋮----
+struct WhitePatch: Sendable, Hashable, Codable {
+⋮----
+private let spotValues: SIMD3<Double>
+⋮----
+private let blackValues: SIMD3<Double>
+private let chromaValues: SIMD3<Double>
+⋮----
+let peak: Double
+⋮----
+var followsChroma = true
+⋮----
+var followsLevel = true
+⋮----
+init(spot: RgbSample, peak: Double, black: RgbSample, chroma: RgbSample) {
+⋮----
+func applied(to processing: ProcessingParameters) -> ProcessingParameters {
+func sample(_ values: SIMD3<Double>) -> RgbSample { RgbSample(r: values.x, g: values.y, b: values.z) }
+let spot = sample(spotValues)
+let black = processing.effectiveBlack
+var next = processing
+⋮----
+let chroma = WhiteBalanceSearch.chroma(for: spot, above: black)
+⋮----
+let chroma = RgbSample(r: next.wbChromaR, g: next.wbChromaG, b: next.wbChromaB)
+let shift =
+⋮----
+var effectiveBlack: RgbSample {
 ```
 
 ## File: CameraKit/Sources/CameraKit/CMTime+Nanoseconds.swift
@@ -126,115 +227,9 @@ private static func capLogRatio(_ ratio: Float, cap: Float) -> Float {
 let logR = log2(max(ratio, 1e-6))
 let cappedLog = max(-cap, min(cap, logR))
 ⋮----
-static func isNearlyNeutral(_ sample: RgbSample) -> Bool {
-let high = max(sample.r, sample.g, sample.b)
-let low = min(sample.r, sample.g, sample.b)
-⋮----
 static func srgbToLinear(_ c: Double) -> Double {
 ⋮----
-public static func blackPointOffsets(
-⋮----
-let d = blackPointDebug(
-⋮----
-public static func blackPointDebug(
-⋮----
-let kSig = Constants.blackPointSigmaK
-let maxSample = Constants.blackPointMaxSampleGamma
-let half = patch / 2
-let cx = width / 2
-let cy = height / 2
-let x0 = max(0, cx - half)
-let x1 = min(width, cx + half)
-let y0 = max(0, cy - half)
-let y1 = min(height, cy + half)
-let pw = max(0, x1 - x0)
-let ph = max(0, y1 - y0)
-let emptyStats = BlackPointChannelStats(
-⋮----
-var sum = SIMD3<Double>(repeating: 0)
-var sumSq = SIMD3<Double>(repeating: 0)
-var gammaSum = SIMD3<Double>(repeating: 0)
-var minG = SIMD3<Double>(repeating: 1)
-var maxG = SIMD3<Double>(repeating: 0)
-var keptCount = 0
-⋮----
-let p = pixels[y * width + x]
-let g = SIMD3<Double>(Double(p.x), Double(p.y), Double(p.z))
-⋮----
-let l = SIMD3<Double>(srgbToLinear(g.x), srgbToLinear(g.y), srgbToLinear(g.z))
-⋮----
-func stats(
-⋮----
-let n = Double(keptCount)
-let m = s / n
-let v = max(0, sq / n - m * m)
-⋮----
-public static func whiteBalanceResidual(
-⋮----
-let lr = max(eps, srgbToLinear(whiteSample.r))
-let lg = max(eps, srgbToLinear(whiteSample.g))
-let lb = max(eps, srgbToLinear(whiteSample.b))
-let meanLin = (lr + lg + lb) / 3.0
-let targetLin = srgbToLinear(Constants.whitePointTargetDisplay)
-let chroma = RgbSample(r: meanLin / lr, g: meanLin / lg, b: meanLin / lb)
-let level = targetLin / meanLin
-```
-
-## File: CameraKit/Sources/CameraKit/CalibrationResult.swift
-```swift
-public struct CalibrationResult: Sendable, Hashable {
-⋮----
-public let before: RgbSample
-⋮----
-public let after: RgbSample
-⋮----
-public let converged: Bool
-⋮----
-public let iterations: Int
-⋮----
-public let sample: CalibrationSample?
-⋮----
-public init(
-⋮----
-public struct WhiteBalanceSnapshot: Sendable, Hashable {
-⋮----
-public let gains: WhiteBalanceGains?
-⋮----
-public let chroma: RgbSample
-public let isChromaEnabled: Bool
-⋮----
-public let whitePointLevel: Double
-public let isWhitePointEnabled: Bool
-⋮----
-let isCalibrated: Bool
-⋮----
-init(gains: WhiteBalanceGains?, processing: ProcessingParameters, isCalibrated: Bool) {
-⋮----
-func applied(to processing: ProcessingParameters) -> ProcessingParameters {
-var next = processing
-⋮----
-public struct CalibrationSample: Sendable, Hashable {
-⋮----
-public let region: Rect
-⋮----
-public let imageSize: Size
-⋮----
-public let beforeTimestampNs: Int64
-⋮----
-public let afterTimestampNs: Int64
-⋮----
-public init(region: Rect, imageSize: Size, beforeTimestampNs: Int64, afterTimestampNs: Int64) {
-⋮----
-public var normalizedRegion: CGRect {
-let width = Double(imageSize.width)
-let height = Double(imageSize.height)
-⋮----
-public static func region(around point: CGPoint?, in imageSize: Size) -> Rect {
-let side = min(
-⋮----
-func origin(_ fraction: CGFloat?, _ length: Int) -> Int {
-let fraction = fraction.flatMap { $0.isFinite ? min(max(Double($0), 0), 1) : nil } ?? 0.5
-let start = (fraction * Double(length) - Double(side) / 2).rounded(.down)
+static func linearToSrgb(_ c: Double) -> Double {
 ```
 
 ## File: CameraKit/Sources/CameraKit/CameraEngine+Lifecycle.swift
@@ -355,15 +350,19 @@ var currentSettings: CameraSettings?
 ⋮----
 private var currentProcessing: ProcessingParameters?
 ⋮----
-private var calibrationTask: Task<CalibrationResult, Error>?
+private var calibrationTask: (any CalibrationTask)?
 ⋮----
-private var isRestoringWhiteBalance = false
+private var isResettingWhiteBalance = false
 ⋮----
-private var isWhiteBalanceBusy: Bool { calibrationTask != nil || isRestoringWhiteBalance }
+private var isWhiteBalanceBusy: Bool { calibrationTask != nil || isResettingWhiteBalance }
 ⋮----
-private var isWhiteBalanceCalibrated = false
+private var whitePatch: WhitePatch?
 ⋮----
-private var lastBlackPointDebug: BlackPointDebug?
+private var processingInForce: ProcessingParameters {
+⋮----
+private var whitePatchInForce: WhitePatch? {
+⋮----
+private var automaticWhiteBalanceGains: WhiteBalanceGains?
 private nonisolated let frameResultContinuationBox =
 ⋮----
 private let cachedFrameResultStream = Mailbox<AsyncStream<FrameResult>>()
@@ -397,6 +396,8 @@ private nonisolated let streamConfigContinuationBox =
 private let cachedStreamConfigStream = Mailbox<AsyncStream<StreamConfiguration>>()
 private var currentCropRegion: Rect?
 ⋮----
+private var isGlobalToneMappingEnabled = false
+⋮----
 private var cropEnabled: Bool = false
 private var configuredCrop: Rect?
 ⋮----
@@ -407,9 +408,7 @@ var recovery: RecoveryCoordinator?
 ⋮----
 let clock: any CameraKitClock
 private var aeMonitorTask: Task<Void, Never>?
-private var fpsWindowStartMs: UInt64 = 0
-private var fpsFrameCount: Int = 0
-private var fpsLowStreak: Int = 0
+private var frameRateMonitor = FrameRateMonitor()
 ⋮----
 nonisolated let submissionGate: ManagedAtomic<Bool> = ManagedAtomic(true)
 ⋮----
@@ -483,6 +482,7 @@ let effectiveWB = currentSettings?.wbMode ?? .auto
 ⋮----
 let supportedSizes = await device.supportedSizes
 let supportedFrameRates = await device.supportedFrameRates
+let isActiveFormatBinned = await device.isActiveFormatBinned
 ⋮----
 let activeCropRegion = Self.activeCropRect(for: pipeline)
 let isoRange = await device.isoRange
@@ -494,8 +494,15 @@ let zoomMax = await device.maxAvailableVideoZoomFactor
 let evMin = await device.minExposureTargetBias
 let evMax = await device.maxExposureTargetBias
 ⋮----
-let timeoutS = firstFrameTimeoutOverride ?? Constants.firstFrameTimeoutSeconds
-let delivered = await awaitFirstFrame(timeout: .seconds(timeoutS))
+let timeout =
+⋮----
+let delivered = await awaitFirstFrame(timeout: timeout)
+⋮----
+public func isGlobalToneMappingOn() async -> Bool {
+⋮----
+func checkGlobalToneMapping(of device: any CaptureDeviceProviding) async {
+⋮----
+let message = "Global tone mapping is off: the camera may map levels differently in parts of the picture."
 ⋮----
 public func close() async {
 ⋮----
@@ -541,6 +548,10 @@ let diagnostics = FrameDiagnostics.json(
 ⋮----
 let r = FrameResult(
 ⋮----
+private var lockedFps: Int { cameraSession?.lockedFps ?? Constants.frameRateTargetFPS }
+⋮----
+private var lockedFrameDuration: Duration { CameraWait.frame(fps: lockedFps) }
+⋮----
 private func awaitFirstFrame(timeout: Duration) async -> Bool {
 ⋮----
 private func firstFrameTimedOut() {
@@ -571,10 +582,15 @@ public func updateSettings(_ settings: CameraSettings) async throws {
 ⋮----
 private func _updateSettingsBypassingCalibrationGuard(_ settings: CameraSettings) async throws {
 ⋮----
+let mergesTrialGains = isWhiteBalanceBusy
 let merged = mergedOntoCurrentSettings(settings)
 ⋮----
 let latched = await device.lastSnapshot
-let resolved = try SettingsCoupling.apply(rules: merged, latched: latched)
+var resolved = try SettingsCoupling.apply(rules: merged, latched: latched)
+⋮----
+let leavesWhiteBalance =
+⋮----
+var applied = resolved
 ⋮----
 let effectiveWB = resolved.wbMode ?? .auto
 ⋮----
@@ -619,10 +635,11 @@ public nonisolated func currentPixelBuffer(stream: StreamId) -> CVPixelBuffer? {
 public nonisolated func lockedPixels(stream: StreamId) -> PixelHandle? {
 ⋮----
 public func setProcessingParams(_ params: ProcessingParameters) async {
+let previous = processingInForce
+var patch = whitePatchInForce
 ⋮----
-let previous = currentProcessing ?? .identity
-⋮----
-let toSave = params
+private func putInForce(_ params: ProcessingParameters, patch: WhitePatch?) {
+var params = params
 ⋮----
 private func validateCropRegion(_ rect: Rect, captureSize: Size) throws {
 ⋮----
@@ -686,65 +703,105 @@ func maxWhiteBalanceGain() async throws -> Float {
 ⋮----
 func grayWorldDeviceWBGains() async throws -> WhiteBalanceGains {
 ⋮----
-func freshGrayWorldDeviceWBGains() async throws -> WhiteBalanceGains {
-⋮----
 func awaitWBSettled() async {
 ⋮----
 func setWBPreset(_ preset: WhiteBalancePreset) async throws {
 ⋮----
 let tApply: CMTime
 ⋮----
-func applyManualGainsAndAwait(
+private func lockGains(_ gains: WhiteBalanceGains) async throws -> CMTime {
+⋮----
+let applied = await device.setWhiteBalanceModeLockedToGainsAwaitingApply(gains)
 ⋮----
 private func naturalTap(
 ⋮----
 private func nextNaturalTap(of pipeline: MetalPipeline) async throws -> MetalPipeline.NaturalTap {
 ⋮----
-let deadline = ContinuousClock.now + .seconds(1)
+let deadline = ContinuousClock.now + CameraWait.nextFrame(frame: lockedFrameDuration)
 ⋮----
 func awaitAESettled() async {
 ⋮----
-public func calibrateWhite(whitePoint: Bool = true) async throws -> CalibrationResult {
+public func calibrateWhitePatch(at samplePoint: CGPoint) async throws -> WhiteCalibrationResult {
 ⋮----
-public func calibrateWhite(
+let task = Task<WhiteCalibrationResult, Error> { [self] in
 ⋮----
-let task = Task<CalibrationResult, Error> { [self] in
-⋮----
-let region = CalibrationSample.region(around: samplePoint, in: pipeline.outputSize)
-var previous: WhiteBalanceSnapshot?
-⋮----
-let beforeTap = try await nextNaturalTap(of: pipeline)
-let before = try await pipeline.samplePatch(region, of: beforeTap)
+var earlier: EarlierWhiteBalance?
 ⋮----
 let maxGain = try await maxWhiteBalanceGain()
+let before = try await earlierWhiteBalance(maxGain: maxGain)
 ⋮----
-let raw = try await freshGrayWorldDeviceWBGains()
+let start = automaticWhiteBalanceGains ?? before.gains
 ⋮----
-var gains = WhiteBalanceGains(
+private func measureWhite(
 ⋮----
-var tap = try await applyManualGainsAndAwait(gains, of: pipeline)
-var iterations = 1
+let region = CalibrationSample.region(around: samplePoint, in: pipeline.outputSize)
+var search = WhiteBalanceSearch(maxGain: maxGain)
+let first = try await readPatch(region, at: start, of: pipeline)
+var latest = first
+var step = try search.take(first)
 ⋮----
-let patch = try await pipeline.samplePatch(region, of: tap)
+var tap =
 ⋮----
-let next = CalibrationCompute.grayWorldGains(sample: patch, current: gains, maxGain: maxGain)
+var correction = currentProcessing ?? .identity
+let black = correction.effectiveBlack
+let provisional = WhiteBalanceSearch.chroma(for: best.spot, above: black)
+⋮----
+var samples = PatchSamples(lasting: PatchSamples.windowNs)
+var levels = WhiteLevelSearch()
+⋮----
+let frame = try await pipeline.patchStatistics(region, of: tap, correctedBy: correction)
+⋮----
+let window = WhiteBalanceSearch.Reading(
+⋮----
+let chroma = WhiteBalanceSearch.chroma(for: window.spot, above: black)
+let shift =
+⋮----
+let calibration = WhiteCalibration(
+⋮----
+private func settledTap(
+⋮----
+var tap = try await naturalTap(appliedAt: lockGains(gains), of: pipeline)
+⋮----
+private func readPatch(
+⋮----
+var tap = try await settledTap(at: gains, of: pipeline)
+var samples = PatchSamples(lasting: PatchSamples.readingNs)
+⋮----
+let spot = samples.spot
+⋮----
+private func keepWhite(_ calibration: WhiteCalibration, of patch: WhitePatch) async throws {
 ⋮----
 var manual = CameraSettings()
 ⋮----
-let afterTap = try await nextNaturalTap(of: pipeline)
-let after = try await pipeline.samplePatch(region, of: afterTap)
+var processing = processingInForce
 ⋮----
-let residual = CalibrationCompute.whiteBalanceResidual(whiteSample: after)
-var proc = currentProcessing ?? .identity
+private struct EarlierWhiteBalance {
+let state: WhiteBalanceSnapshot
 ⋮----
+let gains: WhiteBalanceGains
+⋮----
+let settings: CameraSettings?
+⋮----
+private func earlierWhiteBalance(maxGain: Float) async throws -> EarlierWhiteBalance {
+let state = try await currentWhiteBalance()
+let settings = currentSettings
+⋮----
+let automatic = try await currentDeviceWBGains()
+func supported(_ gain: Float) -> Float { min(maxGain, max(1, gain)) }
+⋮----
+private func bringBack(_ earlier: EarlierWhiteBalance) async {
+⋮----
+private func rememberWhiteBalance(_ gains: WhiteBalanceGains?) {
 var settings = currentSettings ?? CameraSettings()
 ⋮----
 public func whiteBalanceSnapshot() async throws -> WhiteBalanceSnapshot {
 ⋮----
 private func currentWhiteBalance() async throws -> WhiteBalanceSnapshot {
 ⋮----
-let processing = currentProcessing ?? .identity
-let isCalibrated = isWhiteBalanceCalibrated
+let processing = processingInForce
+let isCalibrated = processing.isWhiteBalanceSet
+let automatic = automaticWhiteBalanceGains
+let patch = whitePatchInForce
 ⋮----
 let maxGain = await device.maxWhiteBalanceGain
 func supported(_ gain: Double) -> Float { min(maxGain, max(1, Float(gain))) }
@@ -752,20 +809,28 @@ func supported(_ gain: Double) -> Float { min(maxGain, max(1, Float(gain))) }
 public func restoreWhiteBalance(_ state: WhiteBalanceSnapshot) async throws {
 ⋮----
 private func applyWhiteBalance(_ state: WhiteBalanceSnapshot) async throws {
-⋮----
 var settings = CameraSettings()
 ⋮----
-private func applyWhiteBalanceProcessing(_ state: WhiteBalanceSnapshot) async {
+private func applyWhiteBalanceProcessing(_ state: WhiteBalanceSnapshot) {
+var next = state.applied(to: processingInForce)
 ⋮----
-public func calibrateBlack() async throws -> BlackPointDebug {
+public func calibrateBlackPatch(at samplePoint: CGPoint) async throws -> BlackCalibrationResult {
 ⋮----
-let rb = try await pipeline.readbackNaturalCenterRegion(
+let task = Task<BlackCalibrationResult, Error> { [self] in
 ⋮----
-let debug = CalibrationCompute.blackPointDebug(
+private func measureBlack(
 ⋮----
-let keptFraction =
+var tap = try await nextNaturalTap(of: pipeline)
+let firstNs = tap.timestampNs
+var search = BlackSearch()
 ⋮----
-var next = currentProcessing ?? .identity
+let found = try search.result()
+⋮----
+let black = RgbSample(
+⋮----
+var next = processingInForce
+⋮----
+let kept = currentProcessing ?? next
 ⋮----
 private var isWhiteBalanceLocked: Bool {
 ⋮----
@@ -777,17 +842,23 @@ public func enableWhitePoint() async throws {
 ⋮----
 public func disableWhitePoint() async {
 ⋮----
-public func clearWhiteBalance() async {
+public func clearWhiteBalance() async throws {
+⋮----
+public func clearWhiteLevel() async throws {
 ⋮----
 public func enableBlackPoint() async throws {
-⋮----
-var next = p
 ⋮----
 public func disableBlackPoint() async {
 ⋮----
 public func clearBlackPoint() async {
 ⋮----
-public static var calibrationPatchSizePx: Int { Constants.centerPatchSizePx }
+public func clearBlackBalance() async {
+let current = processingInForce
+let level = current.blackLevel
+⋮----
+public func clearBlackLevel() async {
+⋮----
+private func keepBlack(_ black: RgbSample, levelSet: Bool, balanceSet: Bool) async {
 ⋮----
 public nonisolated func getPersistedProcessingParameters() -> ProcessingParameters? {
 ⋮----
@@ -948,6 +1019,7 @@ private func startAEMonitor(device: any CaptureDeviceProviding) {
 ⋮----
 let clock = self.clock
 let tokenAtStart = sessionToken.load(ordering: .acquiring)
+let longestMs = UInt64(CameraWait.exposureSearch(frame: lockedFrameDuration) / .milliseconds(1))
 ⋮----
 var searchStartMs: UInt64?
 ⋮----
@@ -965,13 +1037,7 @@ let err = CameraError(code: .frameStall, message: msg, isFatal: false)
 func noteCaptureFailure(message: String) async {
 ⋮----
 func noteFrameDelivered() async {
-let now = clock.nowMs()
-⋮----
-let elapsedMs = max(1, now - fpsWindowStartMs)
-let fps = Double(fpsFrameCount) * 1000.0 / Double(elapsedMs)
-let expectedFps: Double
-⋮----
-let degradedThreshold = expectedFps * Constants.fpsDegradedFraction
+let expected = FrameRateMonitor.expectedRate(
 ⋮----
 func resetFromTerminal() async {
 ⋮----
@@ -980,6 +1046,13 @@ private func onSessionEvent(_ event: CameraSession.SessionEvent, from session: C
 func onSessionEvent(_ event: CameraSession.SessionEvent) async {
 ⋮----
 let err = CameraError(code: .cameraAccessError, message: msg, isFatal: false)
+⋮----
+private protocol CalibrationTask: Sendable {
+func cancel()
+⋮----
+func finish() async
+⋮----
+fileprivate func finish() async { _ = await result }
 ```
 ## File: CameraKit/Sources/CameraKit/CameraEngineProtocol.swift
 ```swift
@@ -993,6 +1066,7 @@ func currentStateSnapshot() -> SessionState
 func currentSettingsSnapshot() -> CameraSettings?
 func currentProcessingParametersSnapshot() -> ProcessingParameters?
 func currentCaptureFormatSnapshot() -> CaptureFormatInfo?
+func isGlobalToneMappingOn() async -> Bool
 ⋮----
 func stateStream() -> AsyncStream<SessionState>
 func errorStream() -> AsyncStream<CameraError>
@@ -1016,17 +1090,20 @@ func captureNaturalPictureBuffer() async throws -> PixelHandle
 func startRecording(options: RecordingOptions) async throws -> RecordingStart
 func stopRecording() async throws -> String
 ⋮----
-func calibrateWhite(whitePoint: Bool) async throws -> CalibrationResult
-func calibrateBlack() async throws -> BlackPointDebug
+func calibrateWhitePatch(at samplePoint: CGPoint) async throws -> WhiteCalibrationResult
+func calibrateBlackPatch(at samplePoint: CGPoint) async throws -> BlackCalibrationResult
 ⋮----
 func enableWhiteBalance() async throws
 func disableWhiteBalance() async
 func enableWhitePoint() async throws
 func disableWhitePoint() async
-func clearWhiteBalance() async
+func clearWhiteBalance() async throws
+func clearWhiteLevel() async throws
 func enableBlackPoint() async throws
 func disableBlackPoint() async
 func clearBlackPoint() async
+func clearBlackBalance() async
+func clearBlackLevel() async
 ⋮----
 nonisolated func currentPixelBuffer(stream: StreamId) -> CVPixelBuffer?
 ⋮----
@@ -1193,9 +1270,13 @@ var onSessionEvent: (@Sendable (SessionEvent) -> Void)?
 ⋮----
 func _setDeviceForTest(_ device: any CaptureDeviceProviding) { self.device = device }
 ⋮----
+func _setLockedFpsForTest(_ fps: Int) { lockedFps = fps }
+⋮----
 private(set) var lockedFps: Int = Constants.frameRateTargetFPS
 ⋮----
 private(set) var photoQualityPrioritization: PhotoQualityPrioritization = .speed
+⋮----
+private var binning: BinningPreference = .automatic
 ⋮----
 func configure(
 ⋮----
@@ -1221,49 +1302,19 @@ func capturePhoto() async throws -> CVPixelBuffer {
 ⋮----
 private static func backCamera() throws -> AVCaptureDevice {
 ⋮----
-static func _limitsForTest(requestedSize: Size?, targetFps: Int) throws -> SettingsLimits {
+static func _limitsForTest(
+⋮----
 let avDevice = try backCamera()
 ⋮----
 private static func selectFormat(
 ⋮----
-let yuvFormats: [AVCaptureDevice.Format] = avDevice.formats.filter { format in
-⋮----
-let targetSize: Size = try {
-⋮----
-let exists = yuvFormats.contains { fmt in
-let d = CMVideoFormatDescriptionGetDimensions(fmt.formatDescription)
-⋮----
-let formatsAtSize = yuvFormats.filter { fmt in
-⋮----
-let fpsCapable = formatsAtSize.filter { Self.formatSupportsFps($0, targetFps) }
-⋮----
-private static func uniqueSupportedSizes(_ fullRangeFormats: [AVCaptureDevice.Format]) -> [Size] {
-var seen: Set<Size> = []
-var unique: [Size] = []
-⋮----
-let d = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
-let w = Int(d.width)
-let h = Int(d.height)
-⋮----
-let size = Size(width: w, height: h)
-⋮----
-private static func largestFourThreeSize(_ fullRangeFormats: [AVCaptureDevice.Format]) -> Size {
-let sizes = uniqueSupportedSizes(fullRangeFormats)
-⋮----
-private static func formatSupportsFps(_ format: AVCaptureDevice.Format, _ fps: Int) -> Bool {
-⋮----
-private static func supportedFpsDescription(_ formatsAtSize: [AVCaptureDevice.Format]) -> String {
-var seen: Set<String> = []
-let unique =
+let formats = avDevice.fullRangeFormats
+let choices = formats.map(\.captureFormat)
+let chosen = try CaptureFormatChoice.index(
 ⋮----
 private func formatForReconfigure(
 ⋮----
 let currentInput = avSession.inputs.compactMap { $0 as? AVCaptureDeviceInput }.first
-⋮----
-let formatsAtSize = dev.formats.filter { fmt in
-let subType = CMFormatDescriptionGetMediaSubType(fmt.formatDescription)
-⋮----
-let fpsCapable = formatsAtSize.filter { Self.formatSupportsFps($0, lockedFps) }
 ⋮----
 func validateReconfigure(to size: Size, keeping settings: CameraSettings) async throws {
 ⋮----
@@ -1310,6 +1361,35 @@ let maxGain = await device.maxWhiteBalanceGain
 let clamp: (Double) -> Float = { v in
 ```
 
+## File: CameraKit/Sources/CameraKit/CameraWait.swift
+```swift
+enum CameraWait {
+⋮----
+private static let confirmingFrames = 4.0
+⋮----
+private static let settlingFrames = 60.0
+⋮----
+static func whiteBalance(frame: Duration) -> Duration { longer(.milliseconds(400), confirmingFrames, frame) }
+⋮----
+static func focus(frame: Duration) -> Duration { .seconds(1) + usable(frame) * confirmingFrames }
+⋮----
+static func settling(frame: Duration) -> Duration { longer(.seconds(2), settlingFrames, frame) }
+⋮----
+static func exposureSearch(frame: Duration) -> Duration {
+⋮----
+static func nextFrame(frame: Duration) -> Duration { longer(.seconds(1), confirmingFrames, frame) }
+⋮----
+static func firstFrame(frame: Duration) -> Duration {
+⋮----
+static func session(frame: Duration) -> Duration {
+⋮----
+static func frame(fps: Int) -> Duration { fps > 0 ? .seconds(1) / fps : .zero }
+⋮----
+private static func longer(_ least: Duration, _ frames: Double, _ frame: Duration) -> Duration {
+⋮----
+private static func usable(_ frame: Duration) -> Duration { max(.zero, frame) }
+```
+
 ## File: CameraKit/Sources/CameraKit/Capabilities.swift
 ```swift
 public struct Size: Sendable, Hashable {
@@ -1328,7 +1408,11 @@ public let size: Size
 public let minFps: Int
 public let maxFps: Int
 ⋮----
-public init(size: Size, minFps: Int, maxFps: Int) {
+public let isBinned: Bool
+⋮----
+public init(size: Size, minFps: Int, maxFps: Int, isBinned: Bool = false) {
+⋮----
+public enum BinningPreference: String, Sendable, Hashable, CaseIterable {
 ⋮----
 public struct SessionCapabilities: Sendable, Hashable {
 public let supportedSizes: [Size]
@@ -1352,6 +1436,10 @@ public let evCompensationRange: ClosedRange<Float>
 ⋮----
 public let trackerResolution: Size
 ⋮----
+public let isActiveFormatBinned: Bool
+⋮----
+public let isGlobalToneMappingEnabled: Bool
+⋮----
 public init(
 ⋮----
 public struct OpenConfiguration: Sendable, Hashable {
@@ -1370,6 +1458,8 @@ public var trackerHeight: Int?
 public var captureOrientationAngleDeg: CGFloat
 ⋮----
 public var photoQualityPrioritization: PhotoQualityPrioritization
+⋮----
+public var binning: BinningPreference
 ⋮----
 public enum PhotoQualityPrioritization: String, Sendable, Hashable {
 ⋮----
@@ -1405,6 +1495,10 @@ public var blackPointG: Double
 public var blackPointB: Double
 public var blackPointEnabled: Bool
 ⋮----
+public var blackLevel: Double { min(blackPointR, blackPointG, blackPointB) }
+⋮----
+public var blackBalance: RgbSample {
+⋮----
 public var wbChromaR: Double
 public var wbChromaG: Double
 public var wbChromaB: Double
@@ -1413,9 +1507,22 @@ public var wbChromaEnabled: Bool
 public var whitePointLevel: Double
 public var whitePointEnabled: Bool
 ⋮----
+var whiteBalanceMarked = false
+var whiteLevelMarked = false
+var blackLevelMarked = false
+var blackBalanceMarked = false
+⋮----
+public var isWhiteBalanceSet: Bool { whiteBalanceMarked || hasColourCastFactors }
+⋮----
+public var isWhiteLevelSet: Bool { whiteLevelMarked || whitePointLevel != 1 }
+⋮----
+public var isBlackLevelSet: Bool { blackLevelMarked || blackLevel != 0 }
+⋮----
+public var isBlackBalanceSet: Bool {
+⋮----
 public static let identity = ProcessingParameters()
 ⋮----
-var hasWhiteBalanceFactors: Bool {
+private var hasColourCastFactors: Bool {
 ⋮----
 private enum CodingKeys: String, CodingKey {
 ⋮----
@@ -1455,6 +1562,8 @@ func setIsoExposureManual(durationNs: Int64, iso: Float) async throws
 func setContinuousAutoExposure() async throws
 ⋮----
 func setFocusModeLocked(lensPosition: Float) async throws
+⋮----
+func setFocusModeLocked(lensPosition: Float, waitsForLens: Bool) async throws
 func setContinuousAutoFocus() async throws
 ⋮----
 func setWhiteBalanceModeLocked(gains: WhiteBalanceGains) async throws
@@ -1487,6 +1596,12 @@ func dumpAllFormats() async -> [String]
 public func readSnapshot() async -> DeviceStateSnapshot? { await lastSnapshot }
 ⋮----
 public var supportedFrameRates: [FrameRateRange] {
+⋮----
+public var isActiveFormatBinned: Bool {
+⋮----
+public var isGlobalToneMappingEnabled: Bool {
+⋮----
+public func setFocusModeLocked(lensPosition: Float, waitsForLens: Bool) async throws {
 ⋮----
 public var activeFrameDurationSecondsForTest: (min: Double, max: Double) {
 ⋮----
@@ -1521,30 +1636,17 @@ var activeFrameDurationSecondsForTest: (min: Double, max: Double) {
 ⋮----
 var supportedSizes: [Size] {
 ⋮----
-var seen: Set<Size> = []
-var unique: [Size] = []
-⋮----
-let desc = format.formatDescription
-let pixelFormat = CMFormatDescriptionGetMediaSubType(desc)
-⋮----
-let dims = CMVideoFormatDescriptionGetDimensions(desc)
-let w = Int(dims.width)
-let h = Int(dims.height)
-⋮----
-let size = Size(width: w, height: h)
-⋮----
 var supportedFrameRates: [FrameRateRange] {
 ⋮----
-var seen: Set<FrameRateRange> = []
-var result: [FrameRateRange] = []
+var isActiveFormatBinned: Bool { avDevice.activeFormat.isVideoBinned }
 ⋮----
-let entry = FrameRateRange(
-⋮----
-let lArea = $0.size.width * $0.size.height
-let rArea = $1.size.width * $1.size.height
+var isGlobalToneMappingEnabled: Bool { avDevice.isGlobalToneMappingEnabled }
 ⋮----
 func dumpAllFormats() -> [String] {
 ⋮----
+let desc = format.formatDescription
+let dims = CMVideoFormatDescriptionGetDimensions(desc)
+let pixelFormat = CMFormatDescriptionGetMediaSubType(desc)
 let four = fourCC(pixelFormat)
 let tag = bitDepthRangeTag(pixelFormat)
 let fps = format.videoSupportedFrameRateRanges
@@ -1579,6 +1681,8 @@ func setIsoExposureManual(durationNs: Int64, iso: Float) throws {
 func setContinuousAutoExposure() throws {
 ⋮----
 func setFocusModeLocked(lensPosition: Float) async throws {
+⋮----
+func setFocusModeLocked(lensPosition: Float, waitsForLens: Bool) async throws {
 ⋮----
 func setContinuousAutoFocus() throws {
 ⋮----
@@ -1629,6 +1733,10 @@ func awaitWBSettled() async {
 ⋮----
 private enum WBApplyKind {
 ⋮----
+private func confirmation(
+⋮----
+let start = ContinuousClock.now
+⋮----
 private func wbApplyAwait(
 ⋮----
 nonisolated(unsafe) let dev = avDevice
@@ -1638,13 +1746,21 @@ let resumeOnce: @Sendable (CMTime) -> Bool = { t in
 ⋮----
 let kindLabel: String =
 ⋮----
+let confirm = confirmation(of: "wb-apply", kindLabel, resumeOnce)
+⋮----
+let deadline = CameraWait.whiteBalance(frame: dev.frameDuration)
+⋮----
 private func focusApplyAwait(
+⋮----
+let deadline = CameraWait.focus(frame: dev.frameDuration)
 ⋮----
 private func aeSettledWait(avDevice: AVCaptureDevice) async {
 ⋮----
 let tokenSlot = Mutex<NSKeyValueObservation?>(nil)
 ⋮----
 let resumeOnce: @Sendable () -> Void = {
+⋮----
+let deadline = CameraWait.settling(frame: dev.frameDuration)
 ⋮----
 private func wbSettledWait(avDevice: AVCaptureDevice) async {
 ⋮----
@@ -1654,6 +1770,46 @@ let bytes: [UInt8] = [
 private func bitDepthRangeTag(_ pixelFormat: FourCharCode) -> String {
 ⋮----
 func clampFrameDuration(_ desired: CMTime, toSupportedRanges ranges: [AVFrameRateRange]) -> CMTime {
+```
+
+## File: CameraKit/Sources/CameraKit/CaptureFormat.swift
+```swift
+struct CaptureFormat: Sendable, Hashable {
+let size: Size
+⋮----
+let frameRates: [ClosedRange<Int>]
+⋮----
+let isBinned: Bool
+let isHDRCapable: Bool
+⋮----
+func runs(_ fps: Int) -> Bool { frameRates.contains { $0.contains(fps) } }
+⋮----
+enum CaptureFormatChoice {
+⋮----
+static func index(
+⋮----
+let allowed = formats.filter { binning.allows($0) }
+let size = size ?? largestFourThreeSize(of: allowed.isEmpty ? formats : allowed)
+let fitting = formats.indices.filter {
+⋮----
+let kind =
+⋮----
+static func sizes(of formats: [CaptureFormat]) -> [Size] {
+var seen: Set<Size> = []
+⋮----
+static func largestFourThreeSize(of formats: [CaptureFormat]) -> Size {
+let sizes = sizes(of: formats)
+⋮----
+static func frameRateRanges(of formats: [CaptureFormat]) -> [FrameRateRange] {
+var seen: Set<FrameRateRange> = []
+⋮----
+let areas = (first.size.width * first.size.height, second.size.width * second.size.height)
+⋮----
+private static func rateDescription(of formats: [CaptureFormat]) -> String {
+var seen: Set<ClosedRange<Int>> = []
+let ranges = formats.flatMap(\.frameRates).filter { seen.insert($0).inserted }
+⋮----
+func allows(_ format: CaptureFormat) -> Bool {
 ```
 
 ## File: CameraKit/Sources/CameraKit/CaptureFormatInfo.swift
@@ -1733,23 +1889,11 @@ static let frameResultHeartbeatIntervalFrames: Int = 10
 ⋮----
 static let resolutionResizeTimeoutSeconds: Double = 5.0
 ⋮----
-static let centerPatchSizePx: Int = 96
-⋮----
-static let centerPatchTrimRatio: Double = 0.075
-⋮----
-static let whitePointTargetDisplay: Double = 250.0 / 255.0
-⋮----
-static let blackPointSigmaK: Double = 1.5
-⋮----
-static let blackPointMaxSampleGamma: Double = 0.3
-⋮----
-static let blackPointMinKeptFraction: Double = 0.4
+static let whitePointTargetDisplay: Double = 200.0 / 255.0
 ⋮----
 static let wbGrayWorldLogCap: Float = 0.25
 ⋮----
-static let wbPatchNeutralSpread: Double = 0.02
-⋮----
-static let wbPatchMaxIterations: Int = 8
+static let wbSettleFrames: Int = 2
 ⋮----
 static let frameLatencyBudgetMs: Int = 33
 ⋮----
@@ -1768,8 +1912,6 @@ static let aeConvergenceTimeoutMs: Int = 5000
 static let fpsDegradedFraction: Double = 0.8
 ⋮----
 static let fpsDegradedStreakCount: Int = 3
-⋮----
-static let fpsMeasurementWindowFrames: Int = 30
 ⋮----
 static let hwErrorThresholdConsecutive: Int = 5
 ⋮----
@@ -1819,8 +1961,6 @@ public init(code: ErrorCode, message: String, isFatal: Bool) {
 ⋮----
 public enum EngineError: Error, Sendable {
 ⋮----
-public enum WhiteBalanceCalibrationFailure: String, Sendable, Hashable, CaseIterable {
-⋮----
 public var errorDescription: String? { message }
 ⋮----
 public var errorDescription: String? {
@@ -1850,6 +1990,34 @@ let body = fields.map { "\"\($0.0)\":\($0.1)" }.joined(separator: ",")
 ⋮----
 private static func num(_ value: Double) -> String {
 var s = String(format: "%.4f", value)
+```
+
+## File: CameraKit/Sources/CameraKit/FrameRateMonitor.swift
+```swift
+struct FrameRateMonitor: Sendable {
+⋮----
+struct Shortfall: Sendable, Hashable {
+⋮----
+let delivered: Double
+⋮----
+let expected: Double
+⋮----
+var message: String { String(format: "%.1f of %.1f fps", delivered, expected) }
+⋮----
+private static let leastWindowMs = 1000.0
+private static let leastWindowFrames = 10.0
+⋮----
+private var windowStartMs: UInt64?
+private var frames = 0
+private var slowWindows = 0
+⋮----
+static func expectedRate(fps: Int, exposureNs: Int64?) -> Double {
+⋮----
+mutating func takeFrame(atMs nowMs: UInt64, expected: Double) -> Shortfall? {
+⋮----
+let elapsedMs = Double(nowMs - start)
+⋮----
+let delivered = Double(frames) * 1000 / elapsedMs
 ```
 
 ## File: CameraKit/Sources/CameraKit/FrameSet.swift
@@ -1971,8 +2139,7 @@ let bpB = p.blackPointEnabled ? p.blackPointB : 0.0
 let chromaR = p.wbChromaEnabled ? p.wbChromaR : 1.0
 let chromaG = p.wbChromaEnabled ? p.wbChromaG : 1.0
 let chromaB = p.wbChromaEnabled ? p.wbChromaB : 1.0
-⋮----
-let level = (p.whitePointEnabled && p.wbChromaEnabled) ? p.whitePointLevel : 1.0
+let level = p.whitePointEnabled ? p.whitePointLevel : 1.0
 let gainR = chromaR * level
 let gainG = chromaG * level
 let gainB = chromaB * level
@@ -1994,9 +2161,10 @@ init(
 static func full(width: Int, height: Int) -> CropUniform {
 ⋮----
 struct PatchUniform {
-var patchSize: UInt32
-var patchOriginX: UInt32
-var patchOriginY: UInt32
+⋮----
+var brightValue: Float
+var darkValue: Float
+var colouredValue: Float
 ⋮----
 private let naturalPool: CVPixelBufferPool
 private let processedPool: CVPixelBufferPool
@@ -2006,7 +2174,7 @@ private let eightBitNaturalPool: CVPixelBufferPool
 private let eightBitProcessedPool: CVPixelBufferPool
 private let rgba16fToBgra8PSO: MTLComputePipelineState
 ⋮----
-private let extractCenterRegionPSO: MTLComputePipelineState
+private let blackStatisticsPSO: MTLComputePipelineState
 ⋮----
 private(set) var captureSize: Size
 ⋮----
@@ -2071,10 +2239,7 @@ let naturalTapArmed = ManagedAtomic<Bool>(false)
 ⋮----
 private let yuvToRgbaPSO: MTLComputePipelineState
 private let colorTransformPSO: MTLComputePipelineState
-private let centerPatchPSO: MTLComputePipelineState
-private let patchBufferR: MTLBuffer
-private let patchBufferG: MTLBuffer
-private let patchBufferB: MTLBuffer
+private let patchStatisticsPSO: MTLComputePipelineState
 ⋮----
 let uniforms: Mutex<UniformStorage>
 private let texturePool: TexturePoolManager
@@ -2119,9 +2284,6 @@ var p = writePacked
 let fn: MTLFunction
 ⋮----
 var psos: [MTLComputePipelineState] = []
-⋮----
-let patchPixelCount = Constants.centerPatchSizePx * Constants.centerPatchSizePx
-let patchByteSize = patchPixelCount * MemoryLayout<Float>.stride
 ⋮----
 private func encodeGradedCore(
 ⋮----
@@ -2234,53 +2396,26 @@ func drainLastBuffer() {
 ⋮----
 func seedPreviewMailboxes() {
 ⋮----
-static func scaledCenterPatchSize(captureSize: Size) -> Int {
-let baseShorter = min(
-⋮----
-let curShorter = min(captureSize.width, captureSize.height)
-let scaled = Int(
-⋮----
-func samplePatch(_ region: Rect, of tap: NaturalTap) async throws -> RgbSample {
-let tex = tap.texture
-let patchSize = region.width
+func patchStatistics(
 ⋮----
 var uniform = PatchUniform(
 ⋮----
-let bufR = patchBufferR
-let bufG = patchBufferG
-let bufB = patchBufferB
+var correction = ProcessingParameters.identity
 ⋮----
-let count = patchSize * patchSize
-let trimCount = Int(Double(count) * Constants.centerPatchTrimRatio)
-let r = trimmedMean(buffer: bufR, count: count, trim: trimCount)
-let g = trimmedMean(buffer: bufG, count: count, trim: trimCount)
-let b = trimmedMean(buffer: bufB, count: count, trim: trimCount)
+var color = ColorUniform(correction)
 ⋮----
-func dispatchCenterPatchOnNatural() async throws -> RgbSample {
+let counters = try await count(
 ⋮----
-func readbackNaturalCenterRegion(
+func blackStatistics(_ region: Rect, of tap: NaturalTap) async throws -> BlackStatistics {
+var origin = SIMD2<UInt32>(UInt32(max(0, region.x)), UInt32(max(0, region.y)))
 ⋮----
-private func readbackCenterRegion(
+private func count(
 ⋮----
-let s = max(1, min(side, source.width, source.height))
-let desc = MTLTextureDescriptor.texture2DDescriptor(
+let tex = tap.texture
 ⋮----
-let bytesPerRow = s * 4 * MemoryLayout<UInt16>.size
-let length = bytesPerRow * s
+let length = number * MemoryLayout<UInt32>.stride
 ⋮----
-let tgSize = MTLSize(width: 16, height: 16, depth: 1)
-let groups = MTLSize(width: (s + 15) / 16, height: (s + 15) / 16, depth: 1)
-⋮----
-let half = buf.contents().bindMemory(to: UInt16.self, capacity: s * s * 4)
-var pixels = [SIMD3<Float>](repeating: SIMD3<Float>(repeating: 0), count: s * s)
-⋮----
-private func trimmedMean(buffer: MTLBuffer, count: Int, trim: Int) -> Float {
-let ptr = buffer.contents().bindMemory(to: Float.self, capacity: count)
-var values = Array(UnsafeBufferPointer(start: ptr, count: count))
-⋮----
-let lo = trim
-let hi = count - trim
-var sum: Float = 0
+let values = UnsafeBufferPointer(
 ⋮----
 func setGateForTest(_ open: Bool) {
 ⋮----
@@ -2383,6 +2518,104 @@ let resolved: URL
 ⋮----
 let home = NSHomeDirectory()
 let homeFromPrivate = "/private" + home
+```
+
+## File: CameraKit/Sources/CameraKit/PatchStatistics.swift
+```swift
+struct PatchStatistics: Sendable, Hashable {
+⋮----
+static let brightValue = 249.5 / 255
+⋮----
+static let darkValue = 15.5 / 255
+⋮----
+static let colouredValue = 50.0 / 255
+⋮----
+static let mostDroppedShare = 0.3
+static let channelBins = 1024
+static let lumaBins = 256
+⋮----
+static let counterCount = 3 + 3 * channelBins + lumaBins
+⋮----
+let bright: Int
+⋮----
+let dark: Int
+⋮----
+let coloured: Int
+let red: [Int]
+let green: [Int]
+let blue: [Int]
+⋮----
+let luma: [Int]
+⋮----
+init(bright: Int, dark: Int, coloured: Int, red: [Int], green: [Int], blue: [Int], luma: [Int]) {
+⋮----
+init(counters: [Int]) {
+⋮----
+func slice(_ start: Int, _ length: Int) -> [Int] { Array(counters[start..<start + length]) }
+⋮----
+var kept: Int { green.reduce(0, +) }
+⋮----
+var droppedShare: Double {
+let dropped = bright + dark + coloured
+let total = dropped + kept
+⋮----
+var isUnlit: Bool {
+⋮----
+var meanLight: RgbSample? {
+func mean(_ histogram: [Int]) -> Double? {
+var sum = 0.0
+var count = 0
+⋮----
+struct LumaPeak: Sendable, Hashable {
+⋮----
+private static let sigma = 2.0
+⋮----
+static let reach = 10
+⋮----
+let value: Int
+⋮----
+let share: Double
+⋮----
+init(value: Int, share: Double) {
+⋮----
+init?(histogram: [Int]) {
+let total = histogram.reduce(0, +)
+⋮----
+var best = 0
+var bestHeight = -1.0
+⋮----
+let near = histogram[max(0, best - Self.reach)...min(histogram.count - 1, best + Self.reach)]
+⋮----
+static func smoothed(_ histogram: [Int]) -> [Double] {
+let radius = Int((3 * sigma).rounded(.up))
+let weights = (-radius...radius).map { exp(-Double($0 * $0) / (2 * sigma * sigma)) }
+⋮----
+var weightSum = 0.0
+⋮----
+struct WhiteLevelSearch: Sendable {
+static let highestLevel = 2.0
+private static let leastPeak = 128
+private static let leastShare = 0.4
+⋮----
+private var shares: [Int: Double] = [:]
+private var drops = (bright: 0, dark: 0, coloured: 0)
+⋮----
+var peak: LumaPeak? {
+⋮----
+let share = shares.filter { $0.key >= highest - LumaPeak.reach }.values.max() ?? 0
+⋮----
+mutating func take(_ frame: PatchStatistics) {
+⋮----
+func result(shiftedBy shift: Double = 0) throws -> (level: Double, peak: Double) {
+⋮----
+let value = min(max(Double(peak.value) / 255 + shift, 0), 1)
+⋮----
+static func luma(of spot: RgbSample, above black: RgbSample, times chroma: RgbSample) -> Double {
+func corrected(_ value: Double, _ black: Double, _ factor: Double) -> Double {
+let light = (CalibrationCompute.srgbToLinear(value) - black) * factor
+⋮----
+static func level(lifting value: Double) -> Double {
+let level =
 ```
 
 ## File: CameraKit/Sources/CameraKit/Permissions.swift
@@ -2705,10 +2938,19 @@ let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
 ⋮----
 init(activeOn device: any CaptureDeviceProviding, fps: Int) async {
 ⋮----
+var fullRangeFormats: [AVCaptureDevice.Format] {
+⋮----
+var frameDuration: Duration {
+⋮----
+var captureFormat: CaptureFormat {
+let dimensions = CMVideoFormatDescriptionGetDimensions(formatDescription)
+⋮----
 var exposureDurationRangeNs: ClosedRange<Int64> {
 ⋮----
 let minNs = minExposureDuration.finiteNanoseconds ?? 0
 let maxNs = maxExposureDuration.finiteNanoseconds ?? minNs
+⋮----
+func enableGlobalToneMapping() {
 ⋮----
 func setCustomExposure(durationNs: Int64, iso: Float) throws {
 let format = activeFormat
@@ -2738,7 +2980,27 @@ static func load(defaults: UserDefaults = .standard) -> CameraSettings? {
 ⋮----
 static let processingKey = "CameraKit.ProcessingParameters.v2"
 ⋮----
+struct StoredProcessing: Codable {
+var parameters: ProcessingParameters
+var whitePatch: WhitePatch?
+⋮----
+private enum CodingKeys: String, CodingKey { case whitePatch }
+⋮----
+init(parameters: ProcessingParameters, whitePatch: WhitePatch?) {
+⋮----
+init(from decoder: any Decoder) throws {
+⋮----
+let c = try decoder.container(keyedBy: CodingKeys.self)
+⋮----
+func encode(to encoder: any Encoder) throws {
+⋮----
+var c = encoder.container(keyedBy: CodingKeys.self)
+⋮----
 static func saveProcessing(
+⋮----
+let stored = StoredProcessing(parameters: params, whitePatch: whitePatch)
+⋮----
+static func loadStoredProcessing(defaults: UserDefaults = .standard) -> StoredProcessing? {
 ⋮----
 static func loadProcessing(defaults: UserDefaults = .standard) -> ProcessingParameters? {
 ```
@@ -2786,13 +3048,16 @@ let metadata = buildImageProperties(
 ```swift
 final class StillPhotoCapture: NSObject, AVCapturePhotoCaptureDelegate, @unchecked Sendable {
 ⋮----
-static func makeSettings(quality: PhotoQualityPrioritization) -> AVCapturePhotoSettings {
+static func makeSettings(
+⋮----
 let fmt = kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
 let s = AVCapturePhotoSettings(
 ⋮----
 private var continuation: CheckedContinuation<CVPixelBuffer, Error>?
 ⋮----
 func capture(
+⋮----
+let settings = Self.makeSettings(
 ⋮----
 func photoOutput(
 ⋮----
@@ -2811,7 +3076,9 @@ public struct StreamConfiguration: Sendable, Hashable {
 public let activeCaptureResolution: Size
 public let activeCropRegion: Rect
 ⋮----
-public init(activeCaptureResolution: Size, activeCropRegion: Rect) {
+public let isGlobalToneMappingEnabled: Bool
+⋮----
+public init(activeCaptureResolution: Size, activeCropRegion: Rect, isGlobalToneMappingEnabled: Bool = false) {
 ```
 
 ## File: CameraKit/Sources/CameraKit/SystemProcessing.swift
@@ -2988,5 +3255,213 @@ public init(gpu: Watchdog, capture: Watchdog) {
 public func disarmAll() {
 ⋮----
 public static func disarmAll(_ pair: WatchdogPair) { pair.disarmAll() }
+```
+
+## File: CameraKit/Sources/CameraKit/WhiteBalanceSearch.swift
+```swift
+struct PatchSamples: Sendable {
+⋮----
+static let readingNs: Int64 = 200_000_000
+⋮----
+static let windowNs: Int64 = 1_500_000_000
+⋮----
+private static let leastLitShare = 0.25
+⋮----
+private let lastingNs: Int64
+⋮----
+private var sum = (r: 0.0, g: 0.0, b: 0.0)
+private var kept = 0
+⋮----
+private var drops = (bright: 0, dark: 0, coloured: 0)
+⋮----
+private var unlitDrops = (bright: 0, dark: 0, coloured: 0)
+private(set) var litFrames = 0
+private(set) var frames = 0
+private(set) var firstNs: Int64 = 0
+private(set) var lastNs: Int64 = 0
+⋮----
+init(lasting lastingNs: Int64) {
+⋮----
+var isEnough: Bool { frames > 0 && lastNs - firstNs >= lastingNs }
+⋮----
+mutating func take(_ frame: PatchStatistics, atNs timestampNs: Int64) {
+⋮----
+let pixels = Double(frame.kept)
+⋮----
+var spot: RgbSample {
+func channel(_ light: Double) -> Double {
+⋮----
+var droppedShare: Double {
+let dropped = drops.bright + drops.dark + drops.coloured
+⋮----
+var dropFault: WhiteCalibrationRefusal.Code? {
+⋮----
+static func fault(bright: Int, dark: Int, coloured: Int) -> WhiteCalibrationRefusal.Code {
+⋮----
+struct WhiteBalanceSearch: Sendable {
+⋮----
+struct Reading: Sendable, Hashable {
+let gains: WhiteBalanceGains
+⋮----
+let spot: RgbSample
+⋮----
+let dropFault: WhiteCalibrationRefusal.Code?
+⋮----
+var firstNs: Int64 = 0
+var lastNs: Int64 = 0
+⋮----
+var cast: Double {
+let high = max(spot.r, spot.g, spot.b)
+⋮----
+var fault: WhiteCalibrationRefusal.Code? {
+⋮----
+var isNeutral: Bool { fault == nil && cast <= WhiteBalanceSearch.neutralCast }
+⋮----
+enum Step: Sendable, Hashable {
+⋮----
+static let neutralCast = 0.04
+⋮----
+private static let darkValue = 50.0 / 255
+⋮----
+private static let leastLightShare = 0.5
+⋮----
+private static let mostGreenShift = 2.0
+⋮----
+private static let leastChannelShare = 0.28
+⋮----
+private static let mostChanges = 2
+⋮----
+private static let mostPerChange = 2.0
+⋮----
+private static let leastValue = 1.0 / 255
+⋮----
+private let maxGain: Float
+private var best: Reading?
+⋮----
+private(set) var changes = 0
+⋮----
+init(maxGain: Float) {
+⋮----
+mutating func take(_ reading: Reading) throws -> Step {
+⋮----
+let next = gains(after: reading)
+⋮----
+private func finish(with reading: Reading, otherwise code: WhiteCalibrationRefusal.Code) throws -> Step {
+⋮----
+private static func keepsEnoughLight(_ spot: RgbSample) -> Bool {
+let light = light(of: spot)
+⋮----
+static func confirm(_ window: Reading) throws {
+⋮----
+static func chroma(for spot: RgbSample, above black: RgbSample) -> RgbSample {
+⋮----
+func rest(_ value: Double, _ black: Double) -> Double {
+⋮----
+let green = rest(light.g, black.g)
+⋮----
+private func gains(after reading: Reading) -> WhiteBalanceGains {
+let spot = reading.spot
+func moved(_ gain: Float, _ value: Double) -> Double {
+let ratio = spot.g / max(value, Self.leastValue)
+⋮----
+let red = moved(reading.gains.red, spot.r)
+let green = Double(reading.gains.green)
+let blue = moved(reading.gains.blue, spot.b)
+let least = min(red, green, blue)
+func supported(_ gain: Double) -> Float { min(maxGain, max(1, Float(gain / least))) }
+⋮----
+static func isColoured(_ spot: RgbSample) -> Bool {
+⋮----
+let greenShift = light.g / (light.r * light.b).squareRoot()
+let darkest = max(min(spot.r, spot.g, spot.b), leastValue)
+let brightest = max(spot.r, spot.g, spot.b, leastValue)
+⋮----
+private static func light(of spot: RgbSample) -> RgbSample {
+```
+
+## File: CameraKit/Sources/CameraKit/WhiteCalibration.swift
+```swift
+public enum WhiteCalibrationResult: Sendable, Hashable {
+⋮----
+public struct WhiteCalibration: Sendable, Hashable {
+⋮----
+public let gains: WhiteBalanceGains
+⋮----
+public let chroma: RgbSample
+⋮----
+public let level: Double
+⋮----
+public let spot: RgbSample
+⋮----
+public let peak: Double
+⋮----
+public let gainChanges: Int
+⋮----
+public let sample: CalibrationSample
+⋮----
+public init(
+⋮----
+public struct WhiteCalibrationRefusal: Error, Sendable, Hashable, LocalizedError {
+public enum Code: String, Sendable, Hashable, CaseIterable {
+⋮----
+public let code: Code
+⋮----
+public init(code: Code) {
+⋮----
+public var message: String {
+⋮----
+public var advice: String {
+⋮----
+public var errorDescription: String? { "\(message) \(advice)" }
+⋮----
+public struct WhiteBalanceSnapshot: Sendable, Hashable {
+⋮----
+public let gains: WhiteBalanceGains?
+⋮----
+public let isChromaEnabled: Bool
+⋮----
+public let whitePointLevel: Double
+public let isWhitePointEnabled: Bool
+⋮----
+public let isWhiteLevelSet: Bool
+⋮----
+let isCalibrated: Bool
+⋮----
+let automaticGains: WhiteBalanceGains?
+⋮----
+let whitePatch: WhitePatch?
+⋮----
+init(
+⋮----
+func applied(to processing: ProcessingParameters) -> ProcessingParameters {
+var next = processing
+⋮----
+public struct CalibrationSample: Sendable, Hashable {
+⋮----
+public static let patchFraction = 0.2
+⋮----
+public let region: Rect
+⋮----
+public let imageSize: Size
+⋮----
+public let firstTimestampNs: Int64
+⋮----
+public let lastTimestampNs: Int64
+⋮----
+public init(region: Rect, imageSize: Size, firstTimestampNs: Int64, lastTimestampNs: Int64) {
+⋮----
+public var normalizedRegion: CGRect {
+let width = Double(imageSize.width)
+let height = Double(imageSize.height)
+⋮----
+public static func region(around point: CGPoint, in imageSize: Size) -> Rect {
+func side(_ length: Int) -> Int {
+⋮----
+func origin(_ fraction: CGFloat, _ length: Int, _ side: Int) -> Int {
+let fraction = fraction.isFinite ? min(max(Double(fraction), 0), 1) : 0
+let start = (fraction * Double(length) - Double(side) / 2).rounded(.down)
+⋮----
+let width = side(imageSize.width)
+let height = side(imageSize.height)
 ```
 
